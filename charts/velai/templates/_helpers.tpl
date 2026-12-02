@@ -360,7 +360,10 @@ annotations:
 {{/* The agents' shared Redis (DB 1 — the orchestrator/console use DB 0). */}}
 {{- define "velai.agentRedisUrl" -}}
 {{- if .Values.redis.url -}}
-{{- regexReplaceAll "/[0-9]+$" .Values.redis.url "" }}/1
+{{- /* DB 1 replaces any DB in the path; a ?query (e.g. ssl_cert_reqs for managed TLS Redis) is kept
+       after it: rediss://:pw@h:6380/0?ssl_cert_reqs=required -> rediss://:pw@h:6380/1?ssl_cert_reqs=required */ -}}
+{{- $parts := splitn "?" 2 .Values.redis.url -}}
+{{- regexReplaceAll "/[0-9]*$" $parts._0 "" }}/1{{ with $parts._1 }}?{{ . }}{{ end }}
 {{- else if .Values.redis.auth -}}
 redis://:$(REDIS_PASSWORD)@{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}/1
 {{- else -}}
@@ -709,12 +712,24 @@ template:
 {{- end }}
 {{- end -}}
 
+{{/* "true" when <agent>'s HPA is in effect: the agent is enabled, <agent>.autoscaling.enabled, and —
+     for the orchestrator — Redis is available (its replicas share alert correlation through Redis).
+     Without Redis the orchestrator falls back to one fixed replica (NOTES warns) instead of failing.
+     Gates hpa.yaml, pdb.yaml, the Deployments' replicas and the topology spread.
+     Call with (dict "root" $ "agent" "orchestrator"|"conversation"). */}}
+{{- define "velai.hpaOn" -}}
+{{- $v := .root.Values -}}
+{{- $cfg := index $v .agent | default dict -}}
+{{- if and $cfg.enabled ($cfg.autoscaling | default dict).enabled -}}
+{{- if or (ne .agent "orchestrator") $v.redis.enabled $v.redis.url -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{/* Spread an autoscaled agent's replicas across nodes and zones (soft: never blocks scheduling),
      as in dev. Emits nothing unless <agent>.autoscaling.enabled. Call with
      (dict "root" $ "agent" "orchestrator"|"conversation"). */}}
 {{- define "velai.topologySpread" -}}
-{{- $cfg := index .root.Values .agent | default dict -}}
-{{- if ($cfg.autoscaling | default dict).enabled }}
+{{- if include "velai.hpaOn" . }}
 topologySpreadConstraints:
 {{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
   - maxSkew: 1
@@ -736,6 +751,9 @@ topologySpreadConstraints:
 {{- define "velai.vexaImage" -}}
 {{- $img := .image -}}
 {{- if not (regexMatch ":[^/]+$" $img) -}}
+{{- if contains "@" .root.Values.oncall.image -}}
+{{- fail (printf "oncall.image is pinned by digest (%s), so the meeting-bot images can't follow its version (each image has its own digest). Pin vexa.botManager.image, vexa.botManager.bot.image, vexa.whisperLive.image and vexa.collector.image explicitly (tag or @sha256 digest), or set vexa.enabled=false." .root.Values.oncall.image) -}}
+{{- end -}}
 {{- $tag := regexFind ":[^/]+$" .root.Values.oncall.image | default ":latest" -}}
 {{- $img = printf "%s%s" $img $tag -}}
 {{- end -}}

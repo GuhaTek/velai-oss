@@ -46,6 +46,9 @@ Components:
 {{- if and .Values.oncall.enabled .Values.vexa.enabled (not .Values.externalSecrets.enabled) }}
 {{- $warn = append $warn "the meeting bot is on but externalSecrets.enabled=false: whisperlive runs on its built-in defaults and won't receive transcription settings saved in the Admin Console." }}
 {{- end }}
+{{- if and .Values.orchestrator.enabled (.Values.orchestrator.autoscaling | default dict).enabled (not (include "velai.hpaOn" (dict "root" $ "agent" "orchestrator"))) }}
+{{- $warn = append $warn "orchestrator.autoscaling is on but there is no Redis (redis.enabled / redis.url): the orchestrator runs ONE fixed replica, because several replicas share alert correlation through Redis." }}
+{{- end }}
 {{- if and (include "velai.offlineRender" .) (include "velai.generatedSecrets" .) }}
 {{- $warn = append $warn (printf "rendered without cluster access (helm template / ArgoCD / Flux): generated passwords and tokens get NEW values on every render, which breaks logins. For GitOps pre-create and set: %s. See README \"GitOps\"." (include "velai.generatedSecrets" .)) }}
 {{- end }}

@@ -32,9 +32,13 @@ spec:
           image: {{ .Values.redis.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
-          {{- with .Values.redis.command }}
-          # redis-stack-server loads the RediSearch / RedisJSON modules the RCA agent's LangGraph
-          # checkpointer needs (without them it silently falls back to in-memory state).
+          {{- /* redis.command unset (~) = by image: redis-stack images run redis-stack-server, which loads
+                 the RediSearch / RedisJSON modules the RCA agent's LangGraph checkpointer needs (without
+                 them it silently falls back to in-memory state); any other image (e.g. a mirrored plain
+                 redis) keeps its own entrypoint. An explicit list (or [] = image entrypoint) wins. */}}
+          {{- $cmd := .Values.redis.command }}
+          {{- if kindIs "invalid" $cmd }}{{- $cmd = ternary (list "redis-stack-server") (list) (contains "redis-stack" .Values.redis.image) }}{{- end }}
+          {{- with $cmd }}
           command: {{- toYaml . | nindent 12 }}
           {{- end }}
           args:

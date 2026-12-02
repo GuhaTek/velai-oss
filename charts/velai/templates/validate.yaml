@@ -1,8 +1,8 @@
 {{- /*
 Install-time checks for combinations that cannot work. Renders nothing; a failed check stops the
 install with the reason, instead of pods that start and then quietly misbehave.
-(Vexa without Redis is checked in vexa.yaml, orchestrator autoscaling without Redis in
-orchestrator.yaml.)
+(Vexa without Redis is checked in vexa.yaml. Orchestrator autoscaling without Redis falls back to
+one replica: velai.hpaOn, warned in NOTES.)
 */ -}}
 {{- $redis := or .Values.redis.enabled .Values.redis.url -}}
 {{- if and (eq (.Values.orchestrator.queueBackend | default "inproc") "redis") (not $redis) }}

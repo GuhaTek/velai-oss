@@ -459,7 +459,9 @@ external-secrets:
 redis:
   enabled: true
   image: "redis/redis-stack-server:7.2.0-v20"
-  command: ["redis-stack-server"]   # [] to use the image's own entrypoint (e.g. a plain redis image)
+  # ~ = by image: redis-stack images run "redis-stack-server", any other image its own entrypoint.
+  # Set a list to override ([] = always the image's entrypoint).
+  command: ~
   port: 6379
   auth: true
   existingSecret: ""                # pre-created Secret with key REDIS_PASSWORD; empty = generated

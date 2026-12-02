@@ -6,7 +6,7 @@ metadata:
   name: {{ $fn }}-conversation
   labels: {{- include "velai.labels" . | nindent 4 }}
 spec:
-  {{- if not (.Values.conversation.autoscaling | default dict).enabled }}
+  {{- if not (include "velai.hpaOn" (dict "root" $ "agent" "conversation")) }}
   replicas: {{ .Values.conversation.replicas }}
   {{- end }}
   selector:
