@@ -1,0 +1,59 @@
+{{- /*
+Namespace resource governance (resourceGovernance.*).
+
+WHAT THIS BOUNDS
+A compromised workload's effect on its neighbours. Every containment control elsewhere in this
+chart is about what a workload can reach; none of them stop it consuming the node until the
+pods beside it are evicted. Cryptomining is the obvious case, but an accidental one -- a retry
+loop, a runaway investigation -- does the same damage and is far more likely.
+
+ORDER OF ADOPTION, AND WHY IT MATTERS
+Enable the LimitRange FIRST and the ResourceQuota second. A ResourceQuota that sets cpu/memory
+limits makes requests and limits MANDATORY for every pod in the namespace: any pod that omits
+them is refused at admission. The chart's own workloads set them, but third-party ones (the
+observability stack, anything a platform team adds later) may not, and the failure shows up as
+pods that will not schedule. A LimitRange supplies defaults to exactly those containers, which
+is what makes the quota safe to turn on.
+
+BOTH OFF BY DEFAULT. A quota sized for one environment is wrong for another, and the failure
+mode -- pods refused at admission -- looks like a broken deploy rather than a policy decision.
+*/ -}}
+{{- $rg := .Values.resourceGovernance -}}
+{{- if $rg.limitRange.enabled }}
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ include "velai.fullname" . }}-defaults
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      # Applied to containers that declare nothing. Deliberately modest: these are a safety net
+      # for workloads nobody sized, not a recommendation. Anything that needs more says so.
+      default:
+        {{- toYaml $rg.limitRange.defaultLimit | nindent 8 }}
+      defaultRequest:
+        {{- toYaml $rg.limitRange.defaultRequest | nindent 8 }}
+      {{- with $rg.limitRange.max }}
+      # Ceiling for a single container. A pod asking for more is refused, which is the point:
+      # without it one workload can request the whole node and the quota below is reached by a
+      # single pod.
+      max:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- if $rg.quota.enabled }}
+{{- if $rg.limitRange.enabled }}
+---
+{{- end }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "velai.fullname" . }}-quota
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  hard:
+    {{- toYaml $rg.quota.hard | nindent 4 }}
+{{- end }}

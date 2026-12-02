@@ -1,0 +1,27 @@
+{{- /*
+PodDisruptionBudgets for the agents running more than one replica (podDisruptionBudget.enabled).
+Rendered only where autoscaling is on: a PDB on a single-replica Deployment would block node
+drains entirely. maxUnavailable 1 keeps the rest serving during a drain or cluster scale-down.
+*/ -}}
+{{- if .Values.podDisruptionBudget.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- range $agent := list "orchestrator" "conversation" }}
+{{- $cfg := index $.Values $agent }}
+{{- if and $cfg.enabled ($cfg.autoscaling | default dict).enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $fn }}-{{ $agent }}
+  labels:
+    {{- include "velai.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $agent }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: {{ $agent }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -83,6 +83,13 @@ orchestrator:
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "1",    memory: "1Gi" }
+  # CPU-based HPA (templates/hpa.yaml). OFF: the Admin Console switches this agent on/off by scaling
+  # 0/1, and an HPA takes over the replica count. Needs redis.enabled (shared correlation store).
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
 
 oncall:
   enabled: true
@@ -121,6 +128,12 @@ conversation:
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "500m", memory: "512Mi" }
+  # CPU-based HPA (templates/hpa.yaml); `replicas` above is ignored while it is on.
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
 
 # RCA agent: root-cause analysis over alerts, using the MCP servers below as its tools. Uses the
 # chart Redis (DB 1) and Qdrant (vector memory, below). Its alert webhook requires RCA_API_KEY,
@@ -134,9 +147,11 @@ rca:
   protected:
     enabled: true
     tmpfsSize: "256Mi"
+  # Same size as the internal dev deployment, which runs the agent's in-process model; the
+  # previous 512Mi / 2Gi risks an OOMKill under load. Needs a node with 3Gi free.
   resources:
-    requests: { cpu: "250m", memory: "512Mi" }
-    limits:   { cpu: "1",    memory: "2Gi" }
+    requests: { cpu: "250m", memory: "3Gi" }
+    limits:   { cpu: "1",    memory: "4Gi" }
 
 # Remediation agent: turns a completed RCA into a recovery plan, posted to Slack for approval, and
 # executes approved Kubernetes actions. Deployed with the embedding service below and shares the
@@ -391,6 +406,31 @@ security:
   # Read-only container root filesystem for the orchestrator, on-call and conversation agents
   # (they write only to /tmp, which gets an emptyDir). Needs hardened=true.
   readOnlyRootFilesystem: true
+
+# ── Availability and resource governance ────────────────────────────────────
+# PodDisruptionBudgets (maxUnavailable 1) for the agents with autoscaling on, so a node drain
+# can't evict every replica at once. Nothing is rendered for single-replica agents.
+podDisruptionBudget:
+  enabled: true
+
+# Namespace LimitRange (defaults for containers that set no requests/limits, and a per-container
+# ceiling) and ResourceQuota (namespace totals). Enable the LimitRange FIRST: a quota on cpu/memory
+# makes requests and limits mandatory for every pod in the namespace. Both OFF — size them for
+# your environment; a quota that is too small refuses pods at admission.
+resourceGovernance:
+  limitRange:
+    enabled: false
+    defaultRequest: { cpu: "50m", memory: "128Mi" }
+    defaultLimit:   { cpu: "1",   memory: "1Gi" }
+    max:            { cpu: "4",   memory: "8Gi" }
+  quota:
+    enabled: false
+    hard:
+      requests.cpu: "16"
+      requests.memory: "64Gi"
+      limits.cpu: "32"
+      limits.memory: "96Gi"
+      pods: "120"
 
 # ── Network isolation (NetworkPolicy) ───────────────────────────────────────
 # Default-deny ingress for the VelAI pods, then each component is opened only to its real callers

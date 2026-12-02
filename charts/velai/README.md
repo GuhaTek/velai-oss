@@ -278,6 +278,10 @@ install without any of this, set `observability.enabled=false`.
 | `redis.enabled` | `true` | in-cluster Redis |
 | `security.hardened` | `true` | no privilege escalation, all capabilities dropped, RuntimeDefault seccomp on the VelAI workloads + Redis; non-root uid 10001, startup probe and preStop drain on orchestrator / on-call / console |
 | `security.readOnlyRootFilesystem` | `true` | read-only root filesystem (+ `/tmp` emptyDir) for orchestrator, on-call and conversation |
+| `orchestrator.autoscaling.enabled` / `conversation.autoscaling.enabled` | `false` | CPU HPA; takes the replica count over from the Admin Console's on/off switch; orchestrator needs `redis.enabled` |
+| `podDisruptionBudget.enabled` | `true` | PDB (maxUnavailable 1) for agents with autoscaling on; nothing rendered otherwise |
+| `resourceGovernance.limitRange.enabled` / `.quota.enabled` | `false` / `false` | namespace LimitRange defaults + ceiling, ResourceQuota totals; enable the LimitRange first |
+| `rca.resources` | `3Gi` / `4Gi` memory | raised from 512Mi / 2Gi to the dev size; needs a node with 3Gi free |
 | `networkPolicy.enabled` | `false` | default-deny ingress for VelAI pods + per-component allows (datastores, MCP servers reachable only by their callers); needs an enforcing CNI |
 | `networkPolicy.ingressControllerNamespaces` / `publicIngressCidrs` | `[ingress-nginx, kube-system]` / RFC1918 | where Admin Console / webhook / Slack traffic comes from — set these before enabling |
 | `observability.enabled` | `true` | in-cluster OTel Collector, OpenSearch, Prometheus, Grafana (section 7) |

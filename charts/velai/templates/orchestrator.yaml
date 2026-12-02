@@ -7,7 +7,11 @@ metadata:
   labels: {{- include "velai.labels" . | nindent 4 }}
 spec:
   {{- /* Unset = the Admin Console owns on/off (scales 0/1); a number pins it from Helm. */}}
-  {{- if not (kindIs "invalid" .Values.orchestrator.replicas) }}
+  {{- $orchHpa := (.Values.orchestrator.autoscaling | default dict).enabled }}
+  {{- if and $orchHpa (not .Values.redis.enabled) }}
+  {{- fail "orchestrator.autoscaling.enabled=true needs redis.enabled=true: more than one orchestrator replica shares its alert correlation state through Redis." }}
+  {{- end }}
+  {{- if and (not $orchHpa) (not (kindIs "invalid" .Values.orchestrator.replicas)) }}
   replicas: {{ .Values.orchestrator.replicas }}
   {{- end }}
   selector:
@@ -59,6 +63,11 @@ spec:
             {{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
+            {{- if (.Values.orchestrator.autoscaling | default dict).enabled }}
+            # Several replicas (HPA): alert correlation state must be shared, not per-pod memory.
+            - name: CORRELATION_STORE
+              value: "redis"
+            {{- end }}
           envFrom:
             {{- include "velai.commonEnvFrom" . | nindent 12 }}
             {{- include "velai.agentConfigEnvFrom" (dict "root" . "agent" "orchestrator") | nindent 12 }}

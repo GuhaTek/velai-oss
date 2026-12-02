@@ -6,7 +6,9 @@ metadata:
   name: {{ $fn }}-conversation
   labels: {{- include "velai.labels" . | nindent 4 }}
 spec:
+  {{- if not (.Values.conversation.autoscaling | default dict).enabled }}
   replicas: {{ .Values.conversation.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
