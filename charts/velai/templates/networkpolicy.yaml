@@ -21,6 +21,12 @@ policies out during an incident.
 {{- if .Values.networkPolicy.enabled }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $np := .Values.networkPolicy -}}
+{{- /* Refuse the combination that looks like a lock-down and is not: with egress.restrict and
+       no proxy there is no route off-cluster, so either every integration (LLM, Slack, licence
+       check) breaks at once or the rule would have to stay open. */ -}}
+{{- if and $np.egress.restrict (not .Values.egressProxy.enabled) }}
+{{- fail "networkPolicy.egress.restrict=true requires egressProxy.enabled=true. Enable the proxy first, confirm its log shows no DENIED destinations your integrations need, then set restrict=true." }}
+{{- end }}
 {{- $mcpNames := list -}}
 {{- range $name := list "kubernetes" "prometheus" "newrelic" "opensearch" "gitlab" }}
 {{- if (index $.Values.mcp $name).enabled }}{{- $mcpNames = append $mcpNames (printf "mcp-%s" $name) -}}{{- end }}
@@ -59,9 +65,63 @@ spec:
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
+{{- if $np.egress.restrict }}
+    # ── RESTRICTED (networkPolicy.egress.restrict) ──────────────────────────────
+    # Pods in this namespace (service-to-service, and the egress proxy itself).
+    - to:
+        - podSelector: {}
+    # Private ranges reached directly: the Kubernetes API server, a managed database, cloud
+    # services via private endpoints. Everything else off-cluster must go through the proxy.
+    {{- range concat $np.egress.vpcCidrs $np.egress.extraCidrs }}
+    - to:
+        - ipBlock: { cidr: {{ . | quote }} }
+    {{- end }}
+---
+# ── The proxy's own egress: the one workload allowed off-cluster ────────────────
+# Egress rules add up across policies, so the proxy gets the open internet on top of the rules
+# above. Application pods reach the proxy, the proxy reaches the internet, and its allowlist is
+# what it will carry.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-egress-proxy-out
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: egress-proxy
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock: { cidr: 0.0.0.0/0 }
+{{- else }}
     # Everything else (LLM providers, Slack, Jira, the licence server, the Kubernetes API).
     - to:
         - ipBlock: { cidr: 0.0.0.0/0 }
+{{- end }}
+{{- if .Values.egressProxy.enabled }}
+---
+# ── Ingress to the egress proxy: every pod in the namespace ─────────────────────
+# Open to the namespace on purpose: the proxy is the boundary between the namespace and the
+# outside, and an enumeration here would silently cut a new workload's egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-egress-proxy-in
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: egress-proxy
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - { protocol: TCP, port: {{ .Values.egressProxy.port }} }
+{{- end }}
 {{- if $np.allowIntraNamespace }}
 ---
 # ── ESCAPE HATCH (networkPolicy.allowIntraNamespace=true) ───────────────────────

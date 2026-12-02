@@ -103,6 +103,7 @@ spec:
             {{- include "velai.licenseEnv" $ | nindent 12 }}
             {{- include "velai.versionEnv" $srv.image | nindent 12 }}
             {{- with (include "velai.otelEnv" (dict "root" $ "service" (printf "mcp-%s" $name)) | trim) }}{{- . | nindent 12 }}{{- end }}
+            {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.protectEnv" (dict "p" $.Values.mcp.protected) | nindent 12 }}
             {{- if $.Values.mcp.protected.enabled }}
             - name: VELAI_PROTECT_ENTRY

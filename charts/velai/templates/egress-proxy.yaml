@@ -1,0 +1,196 @@
+{{- /*
+Egress proxy — outbound destination control (egressProxy.enabled, default false).
+
+WHY A PROXY AND NOT A NETWORKPOLICY
+NetworkPolicy can only express CIDRs. Most external destinations this platform calls
+(Slack, LLM providers, Atlassian, Google) are CDN-fronted with addresses that rotate, so a
+CIDR allowlist for them is either wrong tomorrow or so broad it allows most of the
+internet. A forward proxy matches on the NAME in the CONNECT request, which is the thing
+that is actually stable.
+
+WHAT IT DOES AND DOES NOT SEE
+This is a policy device, not an interception device. For HTTPS it tunnels CONNECT and
+decides on the requested host only -- it does not terminate TLS, does not hold a CA, and
+cannot read request or response bodies. That is deliberate: the goal is to constrain where
+data may go, not to inspect it, and a proxy that could read the traffic would become a far
+more attractive target than the thing it protects. Caching is disabled for the same reason
+-- a cache would put customer data on the proxy's disk.
+
+HOW THE BOUNDARY IS ACTUALLY ENFORCED
+The proxy on its own enforces nothing: a workload that ignores HTTPS_PROXY would simply
+connect directly. What enforces it is templates/networkpolicy.yaml, which -- with networkPolicy.enabled and
+networkPolicy.egress.restrict -- stops permitting arbitrary egress from application pods and permits only DNS,
+in-namespace peers, this proxy, and any CIDRs explicitly configured. The proxy is then the
+only route off-cluster, and this allowlist is what governs it. Neither half works alone.
+
+OFF BY DEFAULT. Turning this on changes the egress path for every workload, and a missing
+allowlist entry surfaces as a failed integration rather than a clear error. Roll it out in
+a non-production environment first and watch the access log (it records every allowed and
+denied request by host) before enabling it anywhere that matters.
+*/ -}}
+{{- if .Values.egressProxy.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $ep := .Values.egressProxy -}}
+{{- $name := printf "%s-egress-proxy" $fn -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: egress-proxy
+data:
+  # The allowlist is a separate file rather than inline ACLs so that the rendered diff of an
+  # allowlist change is one line per destination, which is what makes it reviewable.
+  allowlist.txt: |
+{{- range concat $ep.allowlist $ep.extraAllowlist }}
+    {{ . }}
+{{- end }}
+  squid.conf: |
+    http_port {{ $ep.port }}
+
+    # ── The allowlist ────────────────────────────────────────────────────────
+    # dstdomain matches the CONNECT target for HTTPS and the Host for plain HTTP. A leading
+    # dot matches subdomains; an entry without one matches that exact name only.
+    acl allowed_dsts dstdomain "/etc/squid/allowlist.txt"
+
+    acl SSL_ports port 443
+    acl Safe_ports port 80
+    acl Safe_ports port 443
+    acl CONNECT method CONNECT
+
+    # Order matters: the denies come first so that nothing below can widen them.
+    http_access deny !Safe_ports
+    http_access deny CONNECT !SSL_ports
+    http_access allow allowed_dsts
+    # The rule that makes this an allowlist rather than a suggestion.
+    http_access deny all
+
+    # ── No caching, no stored bodies ─────────────────────────────────────────
+    # A cache on this device would write customer data (model prompts, transcripts passing
+    # to Slack) to disk on a pod that is not treated as a datastore. Refuse outright.
+    cache deny all
+    cache_store_log none
+
+    # ── Logging ──────────────────────────────────────────────────────────────
+    # To stdout, so the destination record lands in the normal log pipeline and is subject
+    # to the same retention as everything else. This log is the audit trail the containment
+    # story depends on: it records the host of every request, allowed or denied.
+    access_log stdio:/dev/stdout squid
+    cache_log stdio:/dev/stderr
+    # Strip the client's identity from the forwarded request -- the upstream does not need
+    # to know which pod called, and this avoids leaking internal addressing.
+    forwarded_for delete
+    via off
+
+    # Do not answer as a proxy to anything that has not been allowed above.
+    http_access deny manager
+    dns_v4_first on
+    pid_filename none
+    {{- with $ep.extraConfig }}
+
+    # ── egressProxy.extraConfig ──────────────────────────────────────────────
+    {{- . | nindent 4 }}
+    {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: egress-proxy
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: egress-proxy
+  ports:
+    - name: proxy
+      port: {{ $ep.port }}
+      targetPort: {{ $ep.port }}
+      protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: egress-proxy
+spec:
+  # More than one by default: with the network policy in force this pod is the ONLY route off
+  # the cluster, so a single replica turns a routine eviction into a total outbound outage.
+  replicas: {{ $ep.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: egress-proxy
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: egress-proxy
+      annotations:
+        # A config change is an allowlist change; it must reach the running pods.
+        checksum/config: {{ printf "%v%v%v%v" $ep.allowlist $ep.extraAllowlist $ep.extraConfig $ep.port | sha256sum | trunc 16 }}
+    spec:
+      # Makes no Kubernetes API calls.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # Ubuntu's squid package user. Overridable because this is the one setting most likely
+        # to differ if the image is swapped, and a wrong uid is a CreateContainerConfigError
+        # rather than something subtle.
+        runAsUser: {{ $ep.runAsUser }}
+        runAsGroup: {{ $ep.runAsUser }}
+        fsGroup: {{ $ep.runAsUser }}
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      containers:
+        - name: squid
+          image: {{ $ep.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          args: ["-N", "-f", "/etc/squid/squid.conf"]
+          ports:
+            - containerPort: {{ $ep.port }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/squid/squid.conf
+              subPath: squid.conf
+            - name: config
+              mountPath: /etc/squid/allowlist.txt
+              subPath: allowlist.txt
+            # squid insists on a writable spool and run directory even with caching off.
+            - name: spool
+              mountPath: /var/spool/squid
+            - name: run
+              mountPath: /var/run/squid
+          readinessProbe:
+            tcpSocket: { port: {{ $ep.port }} }
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: { port: {{ $ep.port }} }
+            periodSeconds: 20
+            failureThreshold: 3
+          resources:
+            {{- toYaml $ep.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $name }}
+        - name: spool
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+      # Spread the replicas across nodes so one node loss doesn't cut all outbound traffic.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/component: egress-proxy
+{{- end }}

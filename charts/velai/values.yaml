@@ -457,6 +457,56 @@ networkPolicy:
   nodeCidrs: []
   # Escape hatch: any pod in the namespace may reach any VelAI pod (rules the policies out).
   allowIntraNamespace: false
+  # Outbound restriction. false = egress to anywhere (default). true = only DNS, pods in this
+  # namespace, the CIDRs below and the egress proxy — which makes egressProxy.allowlist the real
+  # boundary. Requires egressProxy.enabled; turn on only after running the proxy with
+  # restrict=false and finding no DENIED lines you need in its log.
+  egress:
+    restrict: false
+    # Reached directly, without the proxy: the Kubernetes API server, a managed database, cloud
+    # services via private endpoints. Narrow to your VPC / node / control-plane ranges.
+    vpcCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+    extraCidrs: []
+
+# ── Egress proxy (outbound destination allowlist) ───────────────────────────
+# An in-cluster squid forward proxy that only lets the agents reach the destinations listed below;
+# the VelAI workloads get HTTP(S)_PROXY / NO_PROXY. On its own it constrains well-behaved clients;
+# with networkPolicy.enabled + networkPolicy.egress.restrict it becomes the only route off-cluster.
+# Roll out in two steps: (1) enabled=true, restrict=false, watch the proxy log
+# (kubectl logs deploy/velai-egress-proxy) for TCP_DENIED lines and add what you need to
+# extraAllowlist; (2) then networkPolicy.egress.restrict=true. OFF by default.
+# It does not terminate TLS or cache anything — it only decides on the requested host name.
+egressProxy:
+  enabled: false
+  image: "ubuntu/squid:6.6-24.04_beta"
+  runAsUser: 13            # the squid user in that image
+  port: 3128
+  replicaCount: 2          # with restrict on this is the only way out — keep more than one
+  # A leading dot matches subdomains; no dot = that exact name.
+  allowlist:
+    - "api.guhatek.org"            # VelAI licence server (agents fail closed without it)
+    - ".slack.com"                 # incident summaries, approvals, RCA reports
+    - ".atlassian.net"             # Jira / Confluence (Atlassian Cloud)
+    - ".googleapis.com"            # Google APIs (Meet, Drive, OAuth); GCP Secret Manager
+    - "accounts.google.com"        # Google SSO for the Admin Console
+    - ".openai.azure.com"          # Azure OpenAI
+    - ".vault.azure.net"           # Azure Key Vault (secretBackend=azure)
+    - ".oraclecloud.com"           # OCI Vault (secretBackend=oci)
+    - "api.newrelic.com"           # New Relic MCP server
+    - "api.eu.newrelic.com"
+    - "gitlab.com"                 # GitLab MCP server (gitlab.com); self-hosted -> extraAllowlist
+    # The widest entry: Bedrock, Secrets Manager, SSM, STS — and every S3 bucket. Prefer VPC
+    # endpoints (covered by networkPolicy.egress.vpcCidrs) and remove it when you can.
+    - ".amazonaws.com"
+  # Your own additions: your LLM provider (e.g. api.openai.com, api.anthropic.com), a self-hosted
+  # GitLab/Jira, your OIDC issuer, a Vault address outside the cluster, ...
+  extraAllowlist: []
+  # Never proxied: in-cluster names and private ranges.
+  noProxy: "localhost,127.0.0.1,::1,.svc,.svc.cluster.local,.cluster.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  extraConfig: ""          # extra squid directives, appended verbatim (e.g. a parent proxy)
+  resources:
+    requests: { cpu: "50m", memory: "128Mi" }
+    limits:   { cpu: "500m", memory: "512Mi" }
 
 # ── Observability (traces, metrics, container logs) ─────────────────────────
 # An in-cluster stack in the release namespace (templates/observability.yaml):

@@ -465,3 +465,21 @@ lifecycle:
       command: ["sh", "-c", "sleep 5"]
 {{- end }}
 {{- end -}}
+
+{{/* Egress-proxy env for a workload that calls out of the cluster (egressProxy.enabled). Both
+     cases on purpose: Python requests/urllib3 read the lowercase names, other clients only the
+     uppercase ones. Emits nothing when the proxy is off. Call with (dict "root" $). */}}
+{{- define "velai.proxyEnv" -}}
+{{- $root := .root -}}
+{{- if ($root.Values.egressProxy | default dict).enabled }}
+{{- $url := printf "http://%s-egress-proxy:%v" (include "velai.fullname" $root) $root.Values.egressProxy.port -}}
+{{- range list "HTTP_PROXY" "HTTPS_PROXY" "http_proxy" "https_proxy" }}
+- name: {{ . }}
+  value: {{ $url | quote }}
+{{- end }}
+{{- range list "NO_PROXY" "no_proxy" }}
+- name: {{ . }}
+  value: {{ $root.Values.egressProxy.noProxy | quote }}
+{{- end }}
+{{- end }}
+{{- end -}}
