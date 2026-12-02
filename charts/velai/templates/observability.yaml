@@ -286,6 +286,21 @@ data:
       {{- end }}
     processors:
       batch: {}
+      # Redact credentials passed in URL query strings before anything is stored. The meeting bot
+      # calls on-call's /bot/status_change?token=<BOT_CALLBACK_TOKEN> (the upstream bot can't send
+      # headers), and that URL shows up in HTTP span attributes (url.query, url.full, http.target,
+      # http.url) and in on-call's access-log lines collected by otel-logs.
+      transform/redact:
+        error_mode: ignore
+        trace_statements:
+          - context: span
+            statements:
+              - 'replace_all_patterns(span.attributes, "value", "(token|api_key|apikey|access_token)=[^&[:space:]]+", "$$1=REDACTED")'
+        log_statements:
+          - context: log
+            statements:
+              - 'replace_pattern(log.body, "(token|api_key|apikey|access_token)=[^&[:space:]]+", "$$1=REDACTED")'
+              - 'replace_all_patterns(log.attributes, "value", "(token|api_key|apikey|access_token)=[^&[:space:]]+", "$$1=REDACTED")'
     exporters:
       opensearch:
         http:
@@ -317,7 +332,7 @@ data:
       pipelines:
         traces:
           receivers: [otlp]
-          processors: [batch]
+          processors: [transform/redact, batch]
           exporters: [opensearch]
         metrics:
           receivers: [{{ $metricsReceivers }}]
@@ -327,7 +342,7 @@ data:
         # emitter land in OpenSearch as ss4o_logs-*.
         logs:
           receivers: [otlp]
-          processors: [batch]
+          processors: [transform/redact, batch]
           exporters: [opensearch]
 ---
 apiVersion: apps/v1
