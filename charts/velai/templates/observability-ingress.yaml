@@ -1,4 +1,4 @@
-{{- if and .Values.observability.enabled .Values.observability.ingress.enabled }}
+{{- if and (include "velai.obsOn" .) .Values.observability.ingress.enabled }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $ing := .Values.observability.ingress -}}
 {{- /* FAIL, don't downgrade: Prometheus and OpenSearch Dashboards have no login of their own in

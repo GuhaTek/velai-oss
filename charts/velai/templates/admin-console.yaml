@@ -45,7 +45,7 @@ spec:
             {{- with (include "velai.otelEnv" (dict "root" . "service" "admin-console") | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- $promUrl := "" }}
-            {{- if .Values.observability.enabled }}{{ $promUrl = printf "http://%s-observability-prometheus:9090" (include "velai.fullname" .) }}{{ end }}
+            {{- if (include "velai.obsOn" .) }}{{ $promUrl = printf "http://%s-observability-prometheus:9090" (include "velai.fullname" .) }}{{ end }}
             {{- with (.Values.adminConsole.prometheusUrl | default $promUrl) }}
             # Dashboard metric cards (server-side, fixed queries): adminConsole.prometheusUrl, else the
             # in-chart Prometheus.

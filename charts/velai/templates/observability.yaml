@@ -1,4 +1,4 @@
-{{- if .Values.observability.enabled }}
+{{- if (include "velai.obsOn" .) }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $obs := .Values.observability -}}
 {{- $osHost := printf "%s-observability-opensearch" $fn -}}
@@ -8,7 +8,8 @@
 {{- $rcaOn := (.Values.rca | default dict).enabled -}}
 {{- $metricsReceivers := ternary "otlp, prometheus/rca" "otlp" $rcaOn -}}
 # ============================================================================
-# VelAI observability stack (observability.enabled).
+# VelAI observability stack (observability.enabled; only in the release that runs the Admin
+# Console unless observability.standalone — agent-instance releases send their telemetry here).
 #
 #   agents --OTLP--> OTel Collector (gateway) --traces + logs--> OpenSearch
 #                                              --metrics-------> Prometheus --> Grafana
@@ -556,7 +557,12 @@ data:
         endpoint: 0.0.0.0:13133
     receivers:
       filelog:
-        include: ["/var/log/pods/{{ .Release.Namespace }}_*/*/*.log"]
+        include:
+          - "/var/log/pods/{{ .Release.Namespace }}_*/*/*.log"
+          {{- if $obs.logs.includeInstanceNamespaces }}
+          # Agent-instance releases the console creates live in <namespace>-<type>-<name>.
+          - "/var/log/pods/{{ .Release.Namespace }}-*_*/*/*.log"
+          {{- end }}
         # Never ship the log agent's own output — that would feed back on itself.
         exclude: ["/var/log/pods/{{ .Release.Namespace }}_{{ $fn }}-otel-logs-*/*/*.log"]
         start_at: end

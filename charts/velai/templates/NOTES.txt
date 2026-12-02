@@ -7,7 +7,7 @@ Components:
 {{- if .Values.redis.enabled }}  ✓ Redis{{- end }}
 {{- if and .Values.oncall.enabled .Values.vexa.enabled }}  ✓ Meeting bot + live transcript (Vexa){{- end }}
 {{- if .Values.postgresql.enabled }}  ✓ PostgreSQL{{- end }}
-{{- if .Values.observability.enabled }}  ✓ Observability (OTel Collector, OpenSearch, Prometheus, Grafana{{ if .Values.observability.logs.enabled }}, container logs{{ end }}){{- end }}
+{{- if (include "velai.obsOn" .) }}  ✓ Observability (OTel Collector, OpenSearch, Prometheus, Grafana{{ if .Values.observability.logs.enabled }}, container logs{{ end }}){{- end }}
 
 1) Confirm the required Secrets exist (the agents fail closed without a valid licence):
    - {{ .Values.license.existingSecret }}  (licence bundle: VELAI_TENANT_SLUG / URL / KEY / CA)
@@ -28,7 +28,7 @@ Components:
 {{- end }}
 {{- end }}
 
-{{- if .Values.observability.enabled }}
+{{- if (include "velai.obsOn" .) }}
 {{- $fn := include "velai.fullname" . }}
 4) Observability UIs (passwords in Secret {{ include "velai.obsSecretName" . }}):
    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $fn }}-observability-grafana 3000:3000      # Grafana (admin / GRAFANA_ADMIN_PASSWORD)

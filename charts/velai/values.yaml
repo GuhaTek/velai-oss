@@ -638,6 +638,14 @@ egressProxy:
 # cluster can't pull from Docker Hub / ghcr.io.
 observability:
   enabled: true
+  # The stack runs only in the release that has the Admin Console; agent-instance releases
+  # (adminConsole.enabled=false) send their telemetry to that release's collector
+  # (via consoleAccess.namespace) instead of starting a second stack. standalone=true runs the
+  # stack in a release without the console too (e.g. agents on another cluster).
+  standalone: false
+  # OTLP endpoint for a release that doesn't run the stack, when consoleAccess.namespace isn't set
+  # (e.g. http://velai-otel-collector.velai.svc.cluster.local:4318). Empty = automatic.
+  remoteEndpoint: ""
   # Pre-created Secret with OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH (base64 "admin:<password>")
   # and GRAFANA_ADMIN_PASSWORD. Empty = the chart generates <fullname>-observability.
   existingSecret: ""
@@ -700,6 +708,8 @@ observability:
   # written after it starts are shipped.
   logs:
     enabled: true
+    # Also collect the logs of agent-instance releases (namespaces <this namespace>-*).
+    includeInstanceNamespaces: true
     resources:
       requests: { cpu: "50m", memory: "128Mi" }
       limits:   { cpu: "250m", memory: "256Mi" }

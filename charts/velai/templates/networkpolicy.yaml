@@ -441,7 +441,7 @@ spec:
         - { protocol: TCP, port: {{ .Values.qdrant.port }} }
         - { protocol: TCP, port: {{ .Values.embedding.port }} }
 {{- end }}
-{{- if .Values.observability.enabled }}
+{{- if (include "velai.obsOn" .) }}
 ---
 # ── Observability OpenSearch <- collector, Dashboards, Jaeger, retention job, and the agents +
 #    console when it is used as the Incident Flow store (Admin Configuration -> OpenSearch) ──
@@ -490,6 +490,12 @@ spec:
         - { protocol: TCP, port: 4318 }
         - { protocol: TCP, port: 8889 }
         - { protocol: TCP, port: 13133 }
+    # Agent-instance releases in other namespaces export their telemetry here (OTLP only).
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - { protocol: TCP, port: 4317 }
+        - { protocol: TCP, port: 4318 }
 {{- if (.Values.rca | default dict).enabled }}
 ---
 # ── RCA /metrics <- OTel Collector (prometheus/rca receiver) ────────────────────

@@ -395,14 +395,38 @@ Renders nothing when the release has no such objects. Callers `trim` it and nind
 
 {{/* ── Observability (templates/observability*.yaml) ─────────────────────────── */}}
 
-{{/* OTLP export env for an agent / MCP server. Emits nothing when observability.enabled is
-     false, so the agents render exactly as before. Call with (dict "root" $ "service" "<name>"). */}}
+{{/* Whether THIS release runs the observability stack: observability.enabled, and either the
+     release runs the Admin Console (the core release) or observability.standalone. An agent-instance
+     release (adminConsole.enabled=false) therefore doesn't start a second stack; its agents send to
+     the core release's collector (velai.otelEndpoint). Returns "true" or "". */}}
+{{- define "velai.obsOn" -}}
+{{- $o := .Values.observability | default dict -}}
+{{- if and $o.enabled (or (.Values.adminConsole | default dict).enabled $o.standalone) -}}true{{- end -}}
+{{- end -}}
+
+{{/* OTLP endpoint the agents export to: this release's collector when it runs the stack, else
+     observability.remoteEndpoint, else — for an agent-instance release managed by a console
+     (consoleAccess.namespace) — the core release's collector in that namespace. "" = none. */}}
+{{- define "velai.otelEndpoint" -}}
+{{- $o := .Values.observability | default dict -}}
+{{- if include "velai.obsOn" . -}}
+http://{{ include "velai.fullname" . }}-otel-collector:4318
+{{- else if $o.remoteEndpoint -}}
+{{- $o.remoteEndpoint -}}
+{{- else if and $o.enabled (.Values.consoleAccess | default dict).namespace -}}
+http://{{ include "velai.fullname" . }}-otel-collector.{{ .Values.consoleAccess.namespace }}.svc.cluster.local:4318
+{{- end -}}
+{{- end -}}
+
+{{/* OTLP export env for an agent / MCP server (endpoint from velai.otelEndpoint). Emits nothing when
+     there is no collector to send to, so the agents render exactly as before.
+     Call with (dict "root" $ "service" "<name>"). */}}
 {{- define "velai.otelEnv" -}}
-{{- if (.root.Values.observability | default dict).enabled }}
+{{- with (include "velai.otelEndpoint" .root) }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
-  value: "http://{{ include "velai.fullname" .root }}-otel-collector:4318"
+  value: {{ . | quote }}
 - name: OTEL_SERVICE_NAME
-  value: {{ .service | quote }}
+  value: {{ $.service | quote }}
 {{- end }}
 {{- end -}}
 

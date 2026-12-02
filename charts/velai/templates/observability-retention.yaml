@@ -23,7 +23,7 @@ A retention control that quietly did not apply is the worst of both worlds: the 
 accumulating and a status table somewhere says it is not. A visible hook failure is recoverable;
 a silent one is what gets discovered during a data-subject request.
 */ -}}
-{{- if and .Values.observability.enabled .Values.observability.opensearch.retention.enabled }}
+{{- if and (include "velai.obsOn" .) .Values.observability.opensearch.retention.enabled }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $obs := .Values.observability -}}
 {{- $ret := $obs.opensearch.retention -}}

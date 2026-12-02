@@ -1,4 +1,4 @@
-{{- if .Values.observability.enabled }}
+{{- if (include "velai.obsOn" .) }}
 {{- $fn := include "velai.fullname" . -}}
 # Grafana dashboard ConfigMap, mounted by the Grafana Deployment (see observability.yaml).
 # One "VelAI Platform" dashboard: per-agent CPU/mem (in-process), LLM tokens/cost/latency,
