@@ -392,6 +392,32 @@ security:
   # (they write only to /tmp, which gets an emptyDir). Needs hardened=true.
   readOnlyRootFilesystem: true
 
+# ── Network isolation (NetworkPolicy) ───────────────────────────────────────
+# Default-deny ingress for the VelAI pods, then each component is opened only to its real callers
+# (PostgreSQL / Redis / Qdrant / OpenSearch / MCP servers are no longer reachable from every pod in
+# the namespace). Egress stays open (DNS + anywhere). The bundled External Secrets Operator pods
+# are not affected. Needs a CNI that enforces NetworkPolicy; on one that doesn't, it does nothing.
+# OFF by default: set ingressControllerNamespaces / publicIngressCidrs to match how traffic reaches
+# the Admin Console and webhooks in YOUR cluster first — a wrong value cuts them off.
+networkPolicy:
+  enabled: false
+  # Namespaces of the in-cluster ingress controller(s) allowed to reach the Admin Console,
+  # orchestrator and on-call agent.
+  ingressControllerNamespaces: ["ingress-nginx", "kube-system"]
+  # Source CIDRs also allowed in — for a cloud load balancer that sends traffic straight to pod IPs
+  # (e.g. AWS ALB target-type=ip). Narrow to your load balancer subnets. An empty list together with
+  # no matching controller namespace means "from nowhere".
+  publicIngressCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+  # Other namespaces whose pods may reach the agents, e.g. the Admin Console's namespace when this
+  # release is an agent instance managed from there (see consoleAccess).
+  extraIngressNamespaces: []
+  # Namespace running kube-dns / CoreDNS (DNS egress is allowed explicitly).
+  dnsNamespace: "kube-system"
+  # Node CIDRs, only for CNIs that also police kubelet -> pod traffic (probes / port-forward fail).
+  nodeCidrs: []
+  # Escape hatch: any pod in the namespace may reach any VelAI pod (rules the policies out).
+  allowIntraNamespace: false
+
 # ── Observability (traces, metrics, container logs) ─────────────────────────
 # An in-cluster stack in the release namespace (templates/observability.yaml):
 #   OTel Collector (gateway)  receives the agents' OTLP traces/metrics/logs

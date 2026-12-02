@@ -1,0 +1,443 @@
+{{- /*
+Network isolation for the VelAI pods (networkPolicy.enabled, default false).
+
+Default-deny ingress for every VelAI pod, then each component is opened only to the callers it
+actually has — in particular the datastores (PostgreSQL, Redis, Qdrant, OpenSearch) and the MCP
+servers are not reachable from every pod in the namespace. Egress stays permissive (DNS + any
+destination): the agents call LLM providers, Slack, Jira and the licence server, and a policy set
+that swallows DNS or LLM egress takes the whole platform down.
+
+SCOPE: the policies select pods carrying an `app.kubernetes.io/component` label, i.e. the ones
+this chart renders. The bundled External Secrets Operator pods carry no such label and are left
+alone — their webhook is called by the Kubernetes API server, which no pod selector can match.
+
+REQUIRES A CNI THAT ENFORCES NETWORKPOLICY (Calico, Cilium, AWS VPC CNI with network policy on,
+...). On one that ignores them these objects are inert. On one that enforces them, check the
+public ingress path first (networkPolicy.ingressControllerNamespaces / publicIngressCidrs):
+a wrong value there cuts off the Admin Console, alert webhooks and Slack events.
+networkPolicy.allowIntraNamespace=true restores "any pod may reach any pod" to rule the
+policies out during an incident.
+*/}}
+{{- if .Values.networkPolicy.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $np := .Values.networkPolicy -}}
+{{- $mcpNames := list -}}
+{{- range $name := list "kubernetes" "prometheus" "newrelic" "opensearch" "gitlab" }}
+{{- if (index $.Values.mcp $name).enabled }}{{- $mcpNames = append $mcpNames (printf "mcp-%s" $name) -}}{{- end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-default-deny-ingress
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: Exists }
+  policyTypes: [Ingress]
+  # no ingress rules => deny all ingress (opened up again by the allow policies below)
+---
+# ── Egress: DNS explicitly, everything else permitted ────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-egress
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: Exists }
+  policyTypes: [Egress]
+  egress:
+    # kube-dns / CoreDNS. Listed first and separately: its absence breaks every name lookup.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.dnsNamespace | quote }}
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # Everything else (LLM providers, Slack, Jira, the licence server, the Kubernetes API).
+    - to:
+        - ipBlock: { cidr: 0.0.0.0/0 }
+{{- if $np.allowIntraNamespace }}
+---
+# ── ESCAPE HATCH (networkPolicy.allowIntraNamespace=true) ───────────────────────
+# Any pod in this namespace may reach any VelAI pod. Defeats the datastore segmentation — use it
+# only to rule the policies out during an incident, then turn it back off.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-intra-namespace
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: Exists }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+{{- end }}
+{{- with $np.nodeCidrs }}
+---
+# ── Node -> pod (kubelet probes, kubectl port-forward) ──────────────────────────
+# Only for CNIs that also police kubelet -> pod traffic; most exempt probes automatically.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-node-ingress
+  labels:
+    {{- include "velai.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: Exists }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range . }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+{{- end }}
+{{- with $np.extraIngressNamespaces }}
+---
+# ── Other namespaces allowed in (networkPolicy.extraIngressNamespaces) ──────────
+# E.g. the namespace of the Admin Console that manages this release when it is an agent
+# instance, so the console's health checks and chat reach these agents.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-extra-namespaces
+  labels:
+    {{- include "velai.labels" $ | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [orchestrator, oncall, conversation, rca-agent, remediation]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range . }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+{{- end }}
+---
+# ── Externally-reachable services ───────────────────────────────────────────────
+# The Admin Console UI and the orchestrator / on-call endpoints (alert webhooks, Slack events and
+# interactivity). Admitted from the in-cluster ingress controller's namespace(s) and from the CIDRs
+# in publicIngressCidrs — the latter for a cloud load balancer that sends traffic straight to the
+# pod IP (e.g. AWS ALB target-type=ip), which never passes through an ingress-controller pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-public-ingress
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [orchestrator, oncall, admin-console]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range $np.publicIngressCidrs }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+        {{- range $np.ingressControllerNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.orchestrator.port }} }
+        - { protocol: TCP, port: {{ .Values.oncall.port }} }
+        - { protocol: TCP, port: {{ .Values.adminConsole.port }} }
+---
+# ── Agent-to-agent HTTP ─────────────────────────────────────────────────────────
+# orchestrator -> on-call / conversation / RCA / remediation; RCA -> orchestrator (post-RCA
+# callback); on-call -> RCA; conversation -> on-call; admin console -> every agent (chat +
+# /healthz health monitor).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-agent-to-agent
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [orchestrator, oncall, conversation, rca-agent, remediation]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [orchestrator, oncall, conversation, rca-agent, remediation, admin-console]
+      ports:
+        - { protocol: TCP, port: {{ .Values.orchestrator.port }} }
+        - { protocol: TCP, port: {{ .Values.oncall.port }} }
+        - { protocol: TCP, port: {{ .Values.conversation.port }} }
+        - { protocol: TCP, port: {{ .Values.rca.port }} }
+        - { protocol: TCP, port: {{ .Values.remediation.port }} }
+{{- if $mcpNames }}
+---
+# ── MCP servers <- RCA, conversation, remediation agents, admin console ─────────
+# The console calls each server's /health for the tool list and status. Guarded on a non-empty
+# list: an `In` with empty values is rejected by the API server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-mcp
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [{{ join ", " $mcpNames }}]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [rca-agent, conversation, remediation, admin-console]
+      ports:
+        - { protocol: TCP, port: {{ .Values.mcp.port }} }
+{{- end }}
+{{- if .Values.redis.enabled }}
+---
+# ── Redis <- its clients ────────────────────────────────────────────────────────
+# orchestrator (queue), on-call, admin console (chat history), RCA (DB 1), remediation + ingest.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-redis
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: redis
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [orchestrator, oncall, conversation, admin-console, rca-agent, remediation, remediation-ingest]
+      ports:
+        - { protocol: TCP, port: {{ .Values.redis.port }} }
+{{- end }}
+{{- if .Values.postgresql.enabled }}
+---
+# ── PostgreSQL <- the workloads that receive DATABASE_URL ───────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-postgresql
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: postgresql
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [orchestrator, oncall, admin-console]
+      ports:
+        - { protocol: TCP, port: {{ .Values.postgresql.port }} }
+{{- end }}
+{{- if or (.Values.rca | default dict).enabled (.Values.remediation | default dict).enabled }}
+---
+# ── Qdrant + embedding service <- RCA agent, remediation, ingest job ────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-vector-store
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [qdrant, embedding]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [rca-agent, remediation, remediation-ingest]
+      ports:
+        - { protocol: TCP, port: {{ .Values.qdrant.port }} }
+        - { protocol: TCP, port: {{ .Values.embedding.port }} }
+{{- end }}
+{{- if .Values.observability.enabled }}
+---
+# ── Observability OpenSearch <- collector, Dashboards, Jaeger, retention job ────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-observability-opensearch
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: observability-opensearch
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [otel-collector, observability-dashboards, observability-jaeger, observability-retention]
+      ports:
+        - { protocol: TCP, port: 9200 }
+---
+# ── OTLP ingest <- any pod in this namespace ────────────────────────────────────
+# Every agent and MCP server exports here, plus the otel-agent / otel-logs DaemonSets; Prometheus
+# scrapes :8889. Open to the namespace on purpose — enumerating emitters would silently drop
+# telemetry from the next one added.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-otel-collector
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: otel-collector
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+      ports:
+        - { protocol: TCP, port: 4317 }
+        - { protocol: TCP, port: 4318 }
+        - { protocol: TCP, port: 8889 }
+        - { protocol: TCP, port: 13133 }
+{{- if (.Values.rca | default dict).enabled }}
+---
+# ── RCA /metrics <- OTel Collector (prometheus/rca receiver) ────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-collector-scrape-rca
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: rca-agent
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: otel-collector
+      ports:
+        - { protocol: TCP, port: {{ .Values.rca.port }} }
+{{- end }}
+---
+# ── Prometheus <- Grafana + admin console ───────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-prometheus
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: observability-prometheus
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [observability-grafana, admin-console]
+      ports:
+        - { protocol: TCP, port: 9090 }
+---
+# ── Prometheus -> any VelAI pod annotated prometheus.io/scrape ──────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-prometheus-scrape
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: Exists }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: observability-prometheus
+{{- if .Values.observability.ingress.enabled }}
+---
+# ── Observability UIs <- ingress controller (observability.ingress.enabled) ─────
+# Without an ingress the UIs are reached by `kubectl port-forward` (node -> pod), which needs
+# no policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-observability-ui
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [observability-grafana, observability-dashboards, observability-prometheus]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range $np.publicIngressCidrs }}
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
+        {{- range $np.ingressControllerNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: 3000 }
+        - { protocol: TCP, port: 5601 }
+        - { protocol: TCP, port: 9090 }
+{{- end }}
+{{- end }}
+{{- end }}

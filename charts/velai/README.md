@@ -278,6 +278,8 @@ install without any of this, set `observability.enabled=false`.
 | `redis.enabled` | `true` | in-cluster Redis |
 | `security.hardened` | `true` | no privilege escalation, all capabilities dropped, RuntimeDefault seccomp on the VelAI workloads + Redis; non-root uid 10001, startup probe and preStop drain on orchestrator / on-call / console |
 | `security.readOnlyRootFilesystem` | `true` | read-only root filesystem (+ `/tmp` emptyDir) for orchestrator, on-call and conversation |
+| `networkPolicy.enabled` | `false` | default-deny ingress for VelAI pods + per-component allows (datastores, MCP servers reachable only by their callers); needs an enforcing CNI |
+| `networkPolicy.ingressControllerNamespaces` / `publicIngressCidrs` | `[ingress-nginx, kube-system]` / RFC1918 | where Admin Console / webhook / Slack traffic comes from — set these before enabling |
 | `observability.enabled` | `true` | in-cluster OTel Collector, OpenSearch, Prometheus, Grafana (section 7) |
 | `observability.logs.enabled` | `true` | ship container logs to OpenSearch (`otel-logs` DaemonSet, runs as root) |
 | `observability.opensearch.retention.days` | `30` | delete trace/log indices older than this |
