@@ -17,10 +17,21 @@ spec:
         app.kubernetes.io/component: redis
     spec:
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- if .Values.security.hardened }}
+      # Redis makes no Kubernetes API calls. uid/gid 999 is the `redis` account in redis:7-alpine,
+      # which owns /data in the image.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+      {{- end }}
       containers:
         - name: redis
           image: {{ .Values.redis.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.redis.port }}
           readinessProbe:

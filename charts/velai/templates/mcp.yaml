@@ -96,6 +96,7 @@ spec:
         - name: mcp
           image: {{ include "velai.image" (dict "registry" $.Values.image.registry "image" (required (printf "mcp.%s.image is required, e.g. velai-shared/mcp-%s:<version>" $name $name) $srv.image)) | quote }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ $.Values.mcp.port }}
           env:

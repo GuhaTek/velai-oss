@@ -24,6 +24,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "velai.serviceAccountName" . }}
+      {{- with (include "velai.agentPodSecurity" (dict "root" $) | trim) }}{{- . | nindent 6 }}{{- end }}
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
@@ -32,6 +33,7 @@ spec:
         - name: orchestrator
           image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.orchestrator.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" (include "velai.readOnlyRoot" (dict "root" $))) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.orchestrator.port }}
           env:
@@ -68,8 +70,9 @@ spec:
             httpGet: { path: /healthz, port: {{ .Values.orchestrator.port }} }
             initialDelaySeconds: 20
           resources: {{- toYaml .Values.orchestrator.resources | nindent 12 }}
-          {{- include "velai.protectMount" (dict "p" .Values.orchestrator.protected) | nindent 10 }}
-      {{- include "velai.protectVolume" (dict "p" .Values.orchestrator.protected) | nindent 6 }}
+          {{- with (include "velai.agentLifecycle" (dict "root" $ "port" .Values.orchestrator.port) | trim) }}{{- . | nindent 10 }}{{- end }}
+          {{- include "velai.protectMount" (dict "p" .Values.orchestrator.protected "tmp" (include "velai.readOnlyRoot" (dict "root" $))) | nindent 10 }}
+      {{- include "velai.protectVolume" (dict "p" .Values.orchestrator.protected "tmp" (include "velai.readOnlyRoot" (dict "root" $))) | nindent 6 }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}

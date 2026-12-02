@@ -140,13 +140,19 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end }}
 {{- end -}}
 {{- /* Both also take an optional `root` (the chart context): set, they add the shared MCP token
-       mount (see velai.mcpTokenEnv). No subPath, so kubelet can update the file in place. */ -}}
+       mount (see velai.mcpTokenEnv). No subPath, so kubelet can update the file in place.
+       And an optional `tmp` (bool): set, they add a writable /tmp emptyDir — required by a
+       container with readOnlyRootFilesystem (see velai.agentSecurityContext). */ -}}
 {{- define "velai.protectMount" -}}
-{{- if or .p.enabled .root }}
+{{- if or .p.enabled .root .tmp }}
 volumeMounts:
 {{- if .p.enabled }}
   - name: velai-mods
     mountPath: /var/velai-mods
+{{- end }}
+{{- if .tmp }}
+  - name: tmp
+    mountPath: /tmp
 {{- end }}
 {{- with .root }}
   - name: mcp-token
@@ -156,13 +162,17 @@ volumeMounts:
 {{- end }}
 {{- end -}}
 {{- define "velai.protectVolume" -}}
-{{- if or .p.enabled .root }}
+{{- if or .p.enabled .root .tmp }}
 volumes:
 {{- if .p.enabled }}
   - name: velai-mods
     emptyDir:
       medium: Memory
       sizeLimit: {{ .p.tmpfsSize | quote }}
+{{- end }}
+{{- if .tmp }}
+  - name: tmp
+    emptyDir: {}
 {{- end }}
 {{- with .root }}
   - name: mcp-token
@@ -393,5 +403,65 @@ tolerations: {{- toYaml . | nindent 2 }}
 {{- end }}
 {{- with .Values.affinity }}
 affinity: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* ── Workload hardening (values: security.*) ──────────────────────────────────
+     Each helper emits nothing when security.hardened is false, so call sites wrapped in
+     `with (include ... | trim)` render exactly as before. */}}
+
+{{/* Whether a first-party agent container runs with a read-only root filesystem. Only for the
+     agents VelAI runs that way (orchestrator, oncall, conversation): their code writes only to
+     /tmp, which velai.protectMount/protectVolume (tmp=true) provide as an emptyDir. Returns
+     "true" or "". Call with (dict "root" $). */}}
+{{- define "velai.readOnlyRoot" -}}
+{{- if and .root.Values.security.hardened .root.Values.security.readOnlyRootFilesystem -}}true{{- end -}}
+{{- end -}}
+
+{{/* Container securityContext for a first-party container: no privilege escalation, every
+     capability dropped, the runtime's default seccomp profile, and optionally a read-only root
+     filesystem. Call with (dict "root" $ "readOnly" <bool>). */}}
+{{- define "velai.agentSecurityContext" -}}
+{{- if .root.Values.security.hardened }}
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  seccompProfile:
+    type: RuntimeDefault
+  {{- if .readOnly }}
+  readOnlyRootFilesystem: true
+  {{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* Pod-level settings for the agents that had none (orchestrator, oncall, admin-console): run as
+     the images' non-root uid, and allow 30s for the preStop drain + graceful shutdown. Their
+     ServiceAccount token stays mounted — the licence check reads the cluster UID with it.
+     Call with (dict "root" $). */}}
+{{- define "velai.agentPodSecurity" -}}
+{{- if .root.Values.security.hardened }}
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+terminationGracePeriodSeconds: 30
+{{- end }}
+{{- end -}}
+
+{{/* startupProbe + preStop drain for an HTTP agent: the startup probe gives a slow start (client
+     / model warm-up, protected-image unseal) up to 150s before liveness applies; preStop sleeps so
+     the endpoints controller deregisters the pod before SIGTERM, so in-flight requests aren't
+     dropped on rollout. Call with (dict "root" $ "port" <port>). */}}
+{{- define "velai.agentLifecycle" -}}
+{{- if .root.Values.security.hardened }}
+startupProbe:
+  httpGet: { path: /healthz, port: {{ .port }} }
+  periodSeconds: 5
+  failureThreshold: 30
+lifecycle:
+  preStop:
+    exec:
+      command: ["sh", "-c", "sleep 5"]
 {{- end }}
 {{- end -}}

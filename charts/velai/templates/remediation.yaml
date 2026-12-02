@@ -78,6 +78,7 @@ spec:
         - name: remediation
           image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.remediation.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.remediation.port }}
           env:
@@ -162,6 +163,7 @@ spec:
             - name: ingest
               image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.remediation.image) | quote }}
               imagePullPolicy: {{ .Values.image.pullPolicy }}
+              {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 14 }}{{- end }}
               {{- if .Values.remediation.protected.enabled }}
               command: ["python", "/app/loader.py"]
               {{- else }}
@@ -222,6 +224,7 @@ spec:
         - name: embedding
           image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.embedding.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.embedding.port }}
           env:

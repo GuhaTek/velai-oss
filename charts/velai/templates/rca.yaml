@@ -32,6 +32,7 @@ spec:
         - name: agent
           image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.rca.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.rca.port }}
           env:

@@ -276,6 +276,8 @@ install without any of this, set `observability.enabled=false`.
 | `adminConsole.rbac.extraExternalSecrets` | `[]` | foreign-owned ExternalSecret names the console may `get`/`patch` (Save & Apply force-sync) |
 | `postgresql.enabled` | `true` | in-cluster DB; set `externalUrl` to use your own |
 | `redis.enabled` | `true` | in-cluster Redis |
+| `security.hardened` | `true` | no privilege escalation, all capabilities dropped, RuntimeDefault seccomp on the VelAI workloads + Redis; non-root uid 10001, startup probe and preStop drain on orchestrator / on-call / console |
+| `security.readOnlyRootFilesystem` | `true` | read-only root filesystem (+ `/tmp` emptyDir) for orchestrator, on-call and conversation |
 | `observability.enabled` | `true` | in-cluster OTel Collector, OpenSearch, Prometheus, Grafana (section 7) |
 | `observability.logs.enabled` | `true` | ship container logs to OpenSearch (`otel-logs` DaemonSet, runs as root) |
 | `observability.opensearch.retention.days` | `30` | delete trace/log indices older than this |
@@ -291,6 +293,8 @@ Full list: [`values.yaml`](values.yaml).
 - **Changing a ServiceAccount's IRSA role ARN** (`serviceAccount.annotations.eks.amazonaws.com/role-arn`, or the same under `external-secrets.serviceAccount.annotations`) does **not** restart the pods. IRSA injects `AWS_ROLE_ARN` at pod admission, so a running pod keeps the old value — `kubectl -n <ns> rollout restart deploy/<name>` after the change. Symptom of a stale/placeholder ARN: `botocore ParamValidationError: Invalid length for parameter RoleArn` in the pod logs, and AWS-backed pages (Admin Configuration, Add-an-Agent) failing.
 - **`helm upgrade --reuse-values`** carries the previous release's values but can drop keys across chart-version changes (e.g. `externalSecrets.paramsStore`/`secretsStore` rendering as `null`). For anything non-trivial, keep your overrides in a values file and pass `-f my-values.yaml` instead.
 - **AWS secret backend** — the chart creates the ClusterSecretStores for azure/gcp/oci/vault, but **not** for AWS: create `aws-parameter-store` + `aws-secrets-manager` ClusterSecretStores yourself (pointed at the ESO controller's IRSA SA), and the console + ESO SAs need read/write on `ssm:/velai/*` and `secretsmanager:velai/*`.
+
+- **A pod fails after upgrading to 0.5.0 with a permission / read-only filesystem error** — the workloads are hardened by default (`security.hardened`). Set `security.readOnlyRootFilesystem=false` first; if it still fails, `security.hardened=false` restores the 0.4.x pod settings. Please report which pod and error.
 
 ## Uninstall
 

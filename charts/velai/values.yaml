@@ -378,6 +378,20 @@ consoleAccess:
   namespace: ""         # the console's namespace, e.g. velai
   serviceAccount: ""    # the console's ServiceAccount; empty = this release's ServiceAccount name
 
+# ── Workload hardening ──────────────────────────────────────────────────────
+# hardened=true applies, to the VelAI agents, MCP servers, embedding service, ingest job and Redis:
+#   * no privilege escalation, every Linux capability dropped, the RuntimeDefault seccomp profile
+#   * orchestrator / on-call / admin console: run as non-root uid 10001, a startup probe, and a
+#     5s preStop drain with a 30s grace period (their ServiceAccount token stays mounted — the
+#     licence check reads the cluster UID with it)
+#   * Redis: runs as its own non-root uid 999 instead of root
+# PostgreSQL and Qdrant are not changed. Set hardened=false to render the workloads as before.
+security:
+  hardened: true
+  # Read-only container root filesystem for the orchestrator, on-call and conversation agents
+  # (they write only to /tmp, which gets an emptyDir). Needs hardened=true.
+  readOnlyRootFilesystem: true
+
 # ── Observability (traces, metrics, container logs) ─────────────────────────
 # An in-cluster stack in the release namespace (templates/observability.yaml):
 #   OTel Collector (gateway)  receives the agents' OTLP traces/metrics/logs

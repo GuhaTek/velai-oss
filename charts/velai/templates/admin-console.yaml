@@ -26,6 +26,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "velai.serviceAccountName" . }}
+      {{- with (include "velai.agentPodSecurity" (dict "root" $) | trim) }}{{- . | nindent 6 }}{{- end }}
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
@@ -34,6 +35,7 @@ spec:
         - name: admin-console
           image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.adminConsole.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.adminConsole.port }}
           env:
@@ -112,6 +114,7 @@ spec:
             httpGet: { path: /healthz, port: {{ .Values.adminConsole.port }} }
             initialDelaySeconds: 15
           resources: {{- toYaml .Values.adminConsole.resources | nindent 12 }}
+          {{- with (include "velai.agentLifecycle" (dict "root" $ "port" .Values.adminConsole.port) | trim) }}{{- . | nindent 10 }}{{- end }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
