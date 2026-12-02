@@ -311,6 +311,28 @@ at the in-chart OpenSearch (`https://velai-observability-opensearch:9200`, user 
 the `velai-observability` Secret) or your own. The in-chart OpenSearch uses a self-signed certificate:
 set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can read the events.
 
+## Sizing and changes from 0.4.x
+
+A default 0.5.0 install (console, orchestrator, on-call) requests about **1.5 vCPU / 7.3 GiB**,
+plus three per-node DaemonSets (log and metrics agents, meeting-bot image cache: about 0.1 vCPU /
+0.3 GiB per node). 0.4.4 requested about 0.4 vCPU / 0.9 GiB. Most of the difference is the
+observability stack (OpenSearch, Dashboards, Prometheus, Grafana, collector: ~0.6 vCPU / 2.4 GiB)
+and the meeting bot (bot manager, whisperlive, collector: ~0.45 vCPU / 3.5 GiB; each live meeting
+adds a bot pod of 0.25 vCPU / 1 GiB). RCA adds ~0.35 vCPU / 3.25 GiB (rca-agent 3Gi/4Gi + Qdrant).
+Volumes: PostgreSQL 5 GiB, OpenSearch 20 GiB, Prometheus 4 GiB, Grafana 4 GiB, and with RCA Qdrant
+10 GiB + 2 GiB snapshots. Plan for at least 8 vCPU / 32 GiB allocatable for the full product.
+
+Turning a new feature's flag off removes that feature, but a 0.5.0 install with every new flag off
+is **not** byte-identical to 0.4.4:
+- Redis is Redis Stack with a generated password, extra args, probes and a `/data` emptyDir, and
+  the orchestrator gets `CORRELATION_STORE=redis` whenever Redis exists.
+- rca-agent requests 3Gi / limit 4Gi (was 512Mi / 2Gi).
+- Pods run hardened (`security.hardened`), and orchestrator / on-call use protected images.
+- New install-time checks fail combinations that can't work: RCA / remediation / Vexa / the Redis
+  queue without Redis, `replicas` pinned while the HPA is on, `egress.restrict` without
+  NetworkPolicies, Dashboards ingress without the security plugin.
+- Orchestrator and conversation have an HPA (1–2 replicas) by default.
+
 ## GitOps (ArgoCD, Flux, `helm template`)
 
 On first install the chart **generates** passwords and tokens and, on every upgrade, reads them back
