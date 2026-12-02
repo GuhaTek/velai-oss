@@ -311,6 +311,20 @@ at the in-chart OpenSearch (`https://velai-observability-opensearch:9200`, user 
 the `velai-observability` Secret) or your own. The in-chart OpenSearch uses a self-signed certificate:
 set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can read the events.
 
+## OpenSearch security (observability)
+
+With `observability.opensearch.security.enabled` (default) OpenSearch does **not** use its demo
+configuration (whose certificates and admin client certificate have publicly known keys, and whose
+demo users have well-known passwords). Instead:
+- TLS certificates come from a private CA the chart generates once into
+  `<fullname>-observability-tls` (or `observability.opensearch.tls.existingSecret`); it also holds an
+  `admin.pem` / `admin-key.pem` client certificate for `securityadmin.sh`.
+- Only two users exist: `admin` (agents, collector, console, retention job) and `kibanaserver`
+  (OpenSearch Dashboards), with passwords from `<fullname>-observability`. An init container hashes
+  them at pod start, so nothing secret is rendered into a manifest.
+- The users are loaded on the **first** start; afterwards change passwords with the security REST
+  API (or `securityadmin.sh` with the admin certificate), then update the Secret to match.
+
 ## Sizing and changes from 0.4.x
 
 A default 0.5.0 install (console, orchestrator, on-call) requests about **1.5 vCPU / 7.3 GiB**,
@@ -346,7 +360,8 @@ For GitOps, pre-create these Secrets (with your secret tooling, e.g. Sealed Secr
 | Value | Secret keys | Needed when |
 |---|---|---|
 | `internalToken.existingSecret` | `INTERNAL_API_TOKEN`, `MCP_AUTH_TOKEN` | always |
-| `observability.existingSecret` | `OPENSEARCH_PASSWORD`, `OPENSEARCH_BASIC_AUTH` (base64 of `admin:<password>`), `GRAFANA_ADMIN_PASSWORD` | observability on (the console release) |
+| `observability.existingSecret` | `OPENSEARCH_PASSWORD`, `OPENSEARCH_BASIC_AUTH` (base64 of `admin:<password>`), `GRAFANA_ADMIN_PASSWORD`, `OPENSEARCH_DASHBOARDS_PASSWORD` | observability on (the console release) |
+| `observability.opensearch.tls.existingSecret` | `root-ca.pem`, `node.pem`, `node-key.pem` (+ `nodeDn` / `adminDn` if your subjects differ) | OpenSearch security on |
 | `redis.existingSecret` | `REDIS_PASSWORD` | in-chart Redis with `redis.auth` |
 | `vexa.existingSecret` | `BOT_CALLBACK_TOKEN` | on-call with the meeting bot |
 | `agentKeys.existingSecret` | `RCA_API_KEY`, `QDRANT_API_KEY` | RCA or remediation |

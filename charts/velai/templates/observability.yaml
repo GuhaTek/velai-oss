@@ -21,10 +21,74 @@
 # Single-node and PVC-backed. With observability.opensearch.security.enabled (the default) the
 # OpenSearch security plugin is ON: :9200 speaks HTTPS and requires the `admin` user, whose
 # password lives in the observability Secret (observability-secret.yaml) and reaches every client
-# through a secretKeyRef. The bootstrap generates self-signed server certs, so in-cluster clients
-# authenticate but do not verify the server certificate.
+# through a secretKeyRef. No demo configuration: certificates from the chart's private CA
+# (<fullname>-observability-tls) and only the users admin + kibanaserver (see the ConfigMap below).
+# In-cluster clients authenticate but do not verify the server certificate.
 # ============================================================================
 
+{{- if $osSecure }}
+# ── OpenSearch security configuration (replaces the image's demo configuration) ────
+# The demo bootstrap ships certificates and an admin client certificate whose private keys are
+# public, plus demo users (kibanaro, readall, logstash, snapshotrestore, ...) with well-known
+# passwords. Instead: DISABLE_INSTALL_DEMO_CONFIG, our own certificates (<fullname>-observability-tls),
+# and an internal_users.yml with ONLY `admin` and `kibanaserver`, written at pod start by the
+# init container from the passwords in the observability Secret (so nothing is hashed at render
+# time and observability.existingSecret / GitOps work). The security index is initialised from
+# these files on first start (allow_default_init_securityindex); later changes to users go through
+# the security REST API or securityadmin.sh with the admin certificate.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $osHost }}-config
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+data:
+  opensearch.yml: |
+    network.host: 0.0.0.0
+    plugins.security.ssl.transport.pemcert_filepath: certs/node.pem
+    plugins.security.ssl.transport.pemkey_filepath: certs/node-key.pem
+    plugins.security.ssl.transport.pemtrustedcas_filepath: certs/root-ca.pem
+    plugins.security.ssl.transport.enforce_hostname_verification: false
+    plugins.security.ssl.http.enabled: true
+    plugins.security.ssl.http.pemcert_filepath: certs/node.pem
+    plugins.security.ssl.http.pemkey_filepath: certs/node-key.pem
+    plugins.security.ssl.http.pemtrustedcas_filepath: certs/root-ca.pem
+    plugins.security.allow_unsafe_democertificates: false
+    plugins.security.allow_default_init_securityindex: true
+    plugins.security.authcz.admin_dn: ["{{ $obs.opensearch.tls.adminDn | default "CN=velai-opensearch-admin" }}"]
+    plugins.security.nodes_dn: ["{{ $obs.opensearch.tls.nodeDn | default (printf "CN=%s" $osHost) }}"]
+    plugins.security.enable_snapshot_restore_privilege: true
+    plugins.security.check_snapshot_restore_write_privileges: true
+    plugins.security.restapi.roles_enabled: ["all_access", "security_rest_api_access"]
+    plugins.security.system_indices.enabled: true
+  init-security.sh: |
+    #!/bin/sh
+    # Copy the image's default security files, then replace internal_users.yml with ONLY the two
+    # users VelAI uses, hashed with the plugin's own tool. Passwords arrive as env (secretKeyRef).
+    set -eu
+    cp /usr/share/opensearch/config/opensearch-security/*.yml /security/
+    export OPENSEARCH_JAVA_HOME=/usr/share/opensearch/jdk
+    HASH=/usr/share/opensearch/plugins/opensearch-security/tools/hash.sh
+    a=$("$HASH" -p "$ADMIN_PASSWORD" 2>/dev/null | tail -n 1)
+    k=$("$HASH" -p "$DASHBOARDS_PASSWORD" 2>/dev/null | tail -n 1)
+    case "$a$k" in *'$2'*'$2'*) ;; *) echo "hash.sh produced no bcrypt hash" >&2; exit 1 ;; esac
+    cat > /security/internal_users.yml <<EOF
+    _meta:
+      type: "internalusers"
+      config_version: 2
+    admin:
+      hash: "$a"
+      reserved: true
+      backend_roles: ["admin"]
+      description: "VelAI admin (agents, collector, console, retention job)"
+    kibanaserver:
+      hash: "$k"
+      reserved: true
+      description: "OpenSearch Dashboards server user"
+    EOF
+    echo "internal_users.yml written: admin, kibanaserver"
+---
+{{- end }}
 # ── OpenSearch (traces + logs store) — StatefulSet + PVC ────────────────────
 apiVersion: apps/v1
 kind: StatefulSet
@@ -55,8 +119,35 @@ spec:
         runAsUser: 1000        # the opensearch image's own uid
         runAsGroup: 1000
         fsGroup: 1000
-      {{- if $obs.opensearch.sysctlInitContainer }}
+      {{- if or $obs.opensearch.sysctlInitContainer $osSecure }}
       initContainers:
+      {{- end }}
+      {{- if $osSecure }}
+        - name: security-config
+          image: {{ $obs.opensearch.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["sh", "/config/init-security.sh"]
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          env:
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_PASSWORD
+            - name: DASHBOARDS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_DASHBOARDS_PASSWORD
+          resources:
+            requests: { cpu: "50m", memory: "128Mi" }
+            limits:   { cpu: "1", memory: "512Mi" }
+          volumeMounts:
+            - { name: security-config, mountPath: /security }
+            - { name: os-config, mountPath: /config }
+      {{- end }}
+      {{- if $obs.opensearch.sysctlInitContainer }}
         # OpenSearch wants vm.max_map_count >= 262144. OPT-IN ONLY (default false) — this is a
         # PRIVILEGED container. With discovery.type=single-node the bootstrap check that enforces
         # the limit is skipped, so the single-node stack does not need it.
@@ -76,8 +167,10 @@ spec:
             - name: discovery.type
               value: "single-node"
             {{- if $osSecure }}
-            # Security plugin ON: the entrypoint's demo-configuration bootstrap provisions TLS and
-            # the `admin` user from OPENSEARCH_INITIAL_ADMIN_PASSWORD. No password => no start.
+            # Security plugin ON with VelAI's own configuration (above), NOT the demo bootstrap.
+            - name: DISABLE_INSTALL_DEMO_CONFIG
+              value: "true"
+            # Read by the readiness probe below (the admin password itself is set by init-security.sh).
             - name: OPENSEARCH_INITIAL_ADMIN_PASSWORD
               valueFrom:
                 secretKeyRef:
@@ -121,11 +214,34 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /usr/share/opensearch/data
-      {{- if $obs.opensearch.persistence.existingClaim }}
+            {{- if $osSecure }}
+            - name: os-config
+              mountPath: /usr/share/opensearch/config/opensearch.yml
+              subPath: opensearch.yml
+            - name: tls
+              mountPath: /usr/share/opensearch/config/certs
+              readOnly: true
+            - name: security-config
+              mountPath: /usr/share/opensearch/config/opensearch-security
+            {{- end }}
+      {{- if or $obs.opensearch.persistence.existingClaim $osSecure }}
       volumes:
+      {{- end }}
+      {{- if $obs.opensearch.persistence.existingClaim }}
         - name: data
           persistentVolumeClaim:
             claimName: {{ $obs.opensearch.persistence.existingClaim | quote }}
+      {{- end }}
+      {{- if $osSecure }}
+        - name: os-config
+          configMap:
+            name: {{ $osHost }}-config
+        - name: tls
+          secret:
+            secretName: {{ ($obs.opensearch.tls | default dict).existingSecret | default (printf "%s-observability-tls" $fn) }}
+            defaultMode: 0440
+        - name: security-config
+          emptyDir: {}
       {{- end }}
   {{- if not $obs.opensearch.persistence.existingClaim }}
   # NOTE: volumeClaimTemplates cannot be changed on an existing StatefulSet, so changing
@@ -169,11 +285,12 @@ data:
   opensearch_dashboards.yml: |
     server.host: "0.0.0.0"
     opensearch.hosts: ["{{ $osUrl }}"]
-    # Self-signed certs from the demo-configuration bootstrap — authenticate, don't verify.
+    # OpenSearch's certificate is from the chart's private CA — authenticate, don't verify.
     opensearch.ssl.verificationMode: none
     {{- if $osSecure }}
     opensearch_security.enabled: true
-    opensearch.username: "admin"
+    # The dedicated server user (not admin); people sign in to Dashboards with their own user.
+    opensearch.username: "kibanaserver"
     # ${VAR} is interpolated from the process environment, so the password comes from the
     # secretKeyRef on the Deployment and never sits in this ConfigMap.
     opensearch.password: "${OPENSEARCH_PASSWORD}"
@@ -225,7 +342,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: {{ $secretName }}
-                  key: OPENSEARCH_PASSWORD
+                  key: OPENSEARCH_DASHBOARDS_PASSWORD
           {{- end }}
           ports:
             - { containerPort: 5601, name: http }

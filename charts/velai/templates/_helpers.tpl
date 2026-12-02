@@ -287,7 +287,8 @@ redis://{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}
 {{- $out := list -}}
 {{- if not $v.internalToken.existingSecret }}{{ $out = append $out "internalToken.existingSecret (INTERNAL_API_TOKEN, MCP_AUTH_TOKEN)" }}{{ end -}}
 {{- if and (or ($v.rca | default dict).enabled ($v.remediation | default dict).enabled) (not ($v.agentKeys | default dict).existingSecret) }}{{ $out = append $out "agentKeys.existingSecret (RCA_API_KEY, QDRANT_API_KEY)" }}{{ end -}}
-{{- if and (include "velai.obsOn" .) (not $v.observability.existingSecret) }}{{ $out = append $out "observability.existingSecret (OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH, GRAFANA_ADMIN_PASSWORD)" }}{{ end -}}
+{{- if and (include "velai.obsOn" .) (not $v.observability.existingSecret) }}{{ $out = append $out "observability.existingSecret (OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH, GRAFANA_ADMIN_PASSWORD, OPENSEARCH_DASHBOARDS_PASSWORD)" }}{{ end -}}
+{{- if and (include "velai.obsOn" .) $v.observability.opensearch.security.enabled (not ($v.observability.opensearch.tls | default dict).existingSecret) }}{{ $out = append $out "observability.opensearch.tls.existingSecret (root-ca.pem, node.pem, node-key.pem)" }}{{ end -}}
 {{- if and $v.redis.enabled $v.redis.auth (not $v.redis.existingSecret) }}{{ $out = append $out "redis.existingSecret (REDIS_PASSWORD)" }}{{ end -}}
 {{- if and $v.oncall.enabled $v.vexa.enabled (not $v.vexa.existingSecret) }}{{ $out = append $out "vexa.existingSecret (BOT_CALLBACK_TOKEN)" }}{{ end -}}
 {{- if and $v.postgresql.enabled (not $v.postgresql.externalUrl) }}{{ $out = append $out "postgresql.externalUrl (the in-chart PostgreSQL builds its DSN from a looked-up password)" }}{{ end -}}
