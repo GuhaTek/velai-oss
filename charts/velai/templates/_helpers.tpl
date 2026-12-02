@@ -371,7 +371,7 @@ Renders nothing when the release has no such objects. Callers `trim` it and nind
 {{- if $root.Values.externalSecrets.enabled -}}
 {{- range $a := splitList "," (include "velai.esAgents" $root) }}{{ $ess = append $ess (printf "%s-%s-params" $fn $a) }}{{ $ess = append $ess (printf "%s-%s-secrets" $fn $a) }}{{ end -}}
 {{- if $mcpOn }}{{ $ess = append $ess (printf "%s-mcp-params" $fn) }}{{ $ess = append $ess (printf "%s-mcp-secrets" $fn) }}{{ end -}}
-{{- if $root.Values.secretBackend }}{{ $ess = append $ess (printf "%s-events-opensearch" $fn) }}{{ if eq $root.Values.secretBackend "aws" }}{{ $ess = append $ess (printf "%s-events-opensearch-secret" $fn) }}{{ end }}{{ end -}}
+{{- if $root.Values.secretBackend }}{{ $ess = append $ess (printf "%s-events-opensearch" $fn) }}{{ if eq $root.Values.secretBackend "aws" }}{{ $ess = append $ess (printf "%s-events-opensearch-secret" $fn) }}{{ end }}{{ if include "velai.consoleDbOn" $root }}{{ $ess = append $ess (printf "%s-console-db" $fn) }}{{ end }}{{ end -}}
 {{- end -}}
 {{- range $e := ($rbac.extraExternalSecrets | default list) }}{{ $ess = append $ess $e }}{{ end -}}
 {{- $ess = uniq $ess -}}
@@ -607,7 +607,33 @@ lifecycle:
      console, orchestrator and on-call (which share one database). A container `env` entry beats the
      same name from `envFrom`, so a saved DSN replaces the in-chart PostgreSQL's (<fullname>-db);
      optional, so until one is saved the variable is absent and the in-chart one applies.
-     Needs externalSecrets; synced by events-opensearch.yaml. Call with $. */}}
+     Needs externalSecrets; synced into <fullname>-console-db by events-opensearch.yaml. Call with $. */}}
+{{/* "true" when this release runs the console, orchestrator or on-call: the only workloads that read
+     the console-saved DATABASE_URL, so the only releases that sync it (<fullname>-console-db).
+     Agent instance releases (console-generated, all three disabled) never get it. */}}
+{{- define "velai.consoleDbOn" -}}
+{{- if or .Values.adminConsole.enabled .Values.orchestrator.enabled .Values.oncall.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* ExternalSecret output template that writes ONLY the listed keys, and only those present in the
+     source entry (`index` works on string or byte maps; a missing or empty key is left out rather
+     than synced empty: an empty DATABASE_URL would
+     override the in-chart database). Lets ESO read a whole "_config" entry (Secrets Manager JSON,
+     Vault KV) in memory without that entry landing in a Kubernetes Secret. Call with a list of keys. */}}
+{{- define "velai.esKeysTemplate" -}}
+template:
+  engineVersion: v2
+  mergePolicy: Replace
+  templateFrom:
+    - target: Data
+      literal: |
+{{- range . }}
+        {{ printf "{{- with index . %q }}" . }}
+        {{ printf "%s: {{ . | toString | toJson }}" . }}
+        {{ "{{- end }}" }}
+{{- end }}
+{{- end -}}
+
 {{- define "velai.consoleDatabaseEnv" -}}
 {{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
 {{- $fn := include "velai.fullname" . -}}
@@ -615,7 +641,7 @@ lifecycle:
 - name: DATABASE_URL
   valueFrom:
     secretKeyRef:
-      name: {{ ternary (printf "%s-events-opensearch-secret" $fn) (printf "%s-events-opensearch" $fn) (eq $b "aws") }}
+      name: {{ $fn }}-console-db
       key: {{ ternary "DATABASE-URL" "DATABASE_URL" (eq $b "azure") }}
       optional: true
 {{- end }}

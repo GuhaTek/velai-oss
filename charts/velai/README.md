@@ -292,6 +292,8 @@ saved analyses, short incident IDs, on-call state). By default that's the in-cha
 database**, save the DSN, then restart the console and **Save & Apply** the agents — the saved DSN
 replaces the in-chart one for all three (needs `externalSecrets.enabled`). You can then set
 `postgresql.enabled=false` to stop the in-chart database (copy its data first if you need it).
+The DSN is synced into the Secret `<fullname>-console-db` (key `DATABASE_URL` only) and only in the
+release that runs the console, orchestrator or on-call: agent instance namespaces never receive it.
 Settings themselves (LLM keys, integrations, users) are not in this database: they live in the
 secret backend you chose (`secretBackend`).
 
@@ -302,7 +304,9 @@ which tool / query it used). The agents write those steps to an OpenSearch index
 console open **Admin Configuration → OpenSearch**, enter URL, user, password and events index (e.g.
 `velai-incident-events`), save, then **Save & Apply** (or restart the agents) so they pick it up.
 Needs `externalSecrets.enabled` (the values reach the orchestrator, on-call, RCA and conversation agents
-through ESO; only those four values, never the rest of the console's configuration). You can point it
+through ESO; only those four values, never the rest of the console's configuration: where the backend
+keeps the console's settings as one entry, ESO reads it in memory and writes only those keys — this
+uses ESO output templates, so a cluster-provided ESO must be 0.9 or newer). You can point it
 at the in-chart OpenSearch (`https://velai-observability-opensearch:9200`, user `admin`, password from
 the `velai-observability` Secret) or your own. The in-chart OpenSearch uses a self-signed certificate:
 set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can read the events.
