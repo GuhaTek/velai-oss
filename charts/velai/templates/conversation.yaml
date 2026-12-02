@@ -6,7 +6,7 @@ metadata:
   name: {{ $fn }}-conversation
   labels: {{- include "velai.labels" . | nindent 4 }}
 spec:
-  {{- if not (include "velai.hpaOn" (dict "root" $ "agent" "conversation")) }}
+  {{- if and (not (include "velai.hpaOn" (dict "root" $ "agent" "conversation"))) (not (kindIs "invalid" .Values.conversation.replicas)) }}
   replicas: {{ .Values.conversation.replicas }}
   {{- end }}
   selector:

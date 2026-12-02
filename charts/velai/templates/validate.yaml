@@ -19,3 +19,18 @@ one replica: velai.hpaOn, warned in NOTES.)
 {{- fail (printf "gitops.requireExistingSecrets=true: these Secrets would be generated, and regenerated on every GitOps sync. Pre-create them and set: %s" .) }}
 {{- end }}
 {{- end }}
+{{- /* A pinned replica count is silently ignored while the HPA owns the Deployment (0 would not stop
+       the agent, 3 would be capped at maxReplicas): make it an explicit choice. */ -}}
+{{- range $agent := list "orchestrator" "conversation" }}
+{{- if and (include "velai.hpaOn" (dict "root" $ "agent" $agent)) (not (kindIs "invalid" (index $.Values $agent).replicas)) }}
+{{- fail (printf "%s.replicas is set but %s.autoscaling.enabled=true, so the HPA would ignore it. Use %s.autoscaling.minReplicas / maxReplicas, or set %s.autoscaling.enabled=false to pin replicas." $agent $agent $agent $agent) }}
+{{- end }}
+{{- end }}
+{{- /* Combinations that would silently leave things open. */ -}}
+{{- if and .Values.networkPolicy.egress.restrict (not .Values.networkPolicy.enabled) }}
+{{- fail "networkPolicy.egress.restrict=true has no effect with networkPolicy.enabled=false (no policies are rendered, egress stays open). Enable networkPolicy, or drop egress.restrict." }}
+{{- end }}
+{{- $obsIng := .Values.observability.ingress | default dict -}}
+{{- if and (include "velai.obsOn" .) $obsIng.enabled $obsIng.dashboardsHost (not .Values.observability.opensearch.security.enabled) }}
+{{- fail "observability.ingress.dashboardsHost with observability.opensearch.security.enabled=false would publish OpenSearch Dashboards with no login. Turn the security plugin on, or remove dashboardsHost." }}
+{{- end }}

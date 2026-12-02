@@ -211,7 +211,7 @@ vexa:
 conversation:
   enabled: false
   image: "velai-shared/conversation:latest"
-  replicas: 1
+  replicas: ~             # unset: starts at 1. A number pins it from Helm (only with autoscaling.enabled=false).
   port: 8080
   settingsScope: ""
   protected:
