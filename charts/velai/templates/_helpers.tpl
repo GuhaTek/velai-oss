@@ -532,9 +532,22 @@ lifecycle:
 - name: {{ . }}
   value: {{ $url | quote }}
 {{- end }}
+{{- /* In-cluster calls must bypass the proxy. Agents call Services by SHORT name
+       (velai-oncall:8080, velai-otel-collector:4318, ...), which the .svc/.cluster.local suffixes in
+       egressProxy.noProxy don't match, and httpx ignores CIDR entries — so without these names the
+       calls go to squid and are denied. Every Service this chart can create is listed (harmless
+       when not deployed), plus the release and console namespaces for <svc>.<namespace> names. */}}
+{{- $fn := include "velai.fullname" $root -}}
+{{- $names := list -}}
+{{- range list "orchestrator" "oncall" "conversation" "rca-agent" "remediation" "embedding" "qdrant" "redis" "postgresql" "admin-console" "egress-proxy" "mcp-kubernetes" "mcp-prometheus" "mcp-newrelic" "mcp-opensearch" "mcp-gitlab" "otel-collector" "observability-opensearch" "observability-prometheus" "observability-grafana" "observability-dashboards" "observability-jaeger" "transcription-collector" "whisperlive" "vexa-bot-manager" }}
+{{- $names = append $names (printf "%s-%s" $fn .) -}}
+{{- end }}
+{{- $names = append $names (printf ".%s" $root.Release.Namespace) -}}
+{{- with ($root.Values.consoleAccess | default dict).namespace }}{{- $names = append $names (printf ".%s" .) -}}{{- end }}
+{{- $noProxy := join "," (compact (concat (list $root.Values.egressProxy.noProxy) (uniq $names))) -}}
 {{- range list "NO_PROXY" "no_proxy" }}
 - name: {{ . }}
-  value: {{ $root.Values.egressProxy.noProxy | quote }}
+  value: {{ $noProxy | quote }}
 {{- end }}
 {{- end }}
 {{- end -}}

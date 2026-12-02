@@ -617,7 +617,8 @@ egressProxy:
   # Your own additions: your LLM provider (e.g. api.openai.com, api.anthropic.com), a self-hosted
   # GitLab/Jira, your OIDC issuer, a Vault address outside the cluster, ...
   extraAllowlist: []
-  # Never proxied: in-cluster names and private ranges.
+  # Never proxied: in-cluster names and private ranges. The chart also appends every VelAI Service
+  # short name (velai-oncall, velai-otel-collector, ...) and ".<namespace>" automatically.
   noProxy: "localhost,127.0.0.1,::1,.svc,.svc.cluster.local,.cluster.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
   extraConfig: ""          # extra squid directives, appended verbatim (e.g. a parent proxy)
   resources:
