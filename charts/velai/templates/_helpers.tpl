@@ -608,6 +608,28 @@ lifecycle:
      same name from `envFrom`, so a saved DSN replaces the in-chart PostgreSQL's (<fullname>-db);
      optional, so until one is saved the variable is absent and the in-chart one applies.
      Needs externalSecrets; synced into <fullname>-console-db by events-opensearch.yaml. Call with $. */}}
+{{/* whisperlive's speech-to-text settings, taken KEY BY KEY from the on-call agent's synced config
+     (<fullname>-oncall-secrets / -params) instead of envFrom of the whole Secret: whisperlive is a
+     third-party-derived image and must not receive on-call's Slack, LLM, Jira, ... credentials.
+     These are exactly the keys it reads (vexa/whisperlive/src). On aws the console stores secret
+     fields (*_API_KEY) in Secrets Manager (-secrets) and the rest in SSM (-params); other backends
+     keep everything in -secrets, Azure with dashes in the key names. All optional. Call with $. */}}
+{{- define "velai.whisperliveConfigEnv" -}}
+{{- if .Values.externalSecrets.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $b := .Values.secretBackend -}}
+{{- range $key := list "TRANSCRIBE_BACKEND" "TRANSCRIBE_PROVIDER" "TRANSCRIBE_MODEL" "TRANSCRIBE_ENDPOINT" "TRANSCRIBE_API_KEY" "TRANSCRIBE_AZURE_DEPLOYMENT" "TRANSCRIBE_AZURE_API_VERSION" "TRANSCRIBE_TEMPERATURE" "AZURE_OPENAI_ENDPOINT" "AZURE_OPENAI_API_KEY" }}
+{{- $secretField := hasSuffix "_API_KEY" $key }}
+- name: {{ $key }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $fn }}-oncall-{{ ternary "params" "secrets" (and (eq $b "aws") (not $secretField)) }}
+      key: {{ ternary ($key | replace "_" "-") $key (eq $b "azure") }}
+      optional: true
+{{- end }}
+{{- end }}
+{{- end -}}
+
 {{/* "true" when this release runs the console, orchestrator or on-call: the only workloads that read
      the console-saved DATABASE_URL, so the only releases that sync it (<fullname>-console-db).
      Agent instance releases (console-generated, all three disabled) never get it. */}}

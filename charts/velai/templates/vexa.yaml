@@ -227,12 +227,9 @@ spec:
             {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
-          {{- with (include "velai.agentConfigEnvFrom" (dict "root" $ "agent" "oncall") | trim) }}
-          # Transcription settings (TRANSCRIBE_*, model provider key) come from the on-call agent's
-          # settings, saved in the Admin Console.
-          envFrom:
-            {{- . | nindent 12 }}
-          {{- end }}
+            # Transcription settings (TRANSCRIBE_*, model provider key) from the on-call agent's
+            # settings saved in the Admin Console — only these keys, never on-call's whole config.
+            {{- with (include "velai.whisperliveConfigEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
           readinessProbe:
             httpGet: { path: /healthz, port: {{ $v.port }} }
             initialDelaySeconds: 120
