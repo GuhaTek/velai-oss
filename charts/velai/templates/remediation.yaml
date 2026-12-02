@@ -98,6 +98,7 @@ spec:
               value: "http://{{ $fn }}-embedding:{{ .Values.embedding.port }}"
             - name: QDRANT_URL
               value: "http://{{ $fn }}-qdrant:{{ .Values.qdrant.port }}"
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.agentRedisUrl" . | quote }}
           envFrom:
@@ -186,6 +187,7 @@ spec:
                   value: "http://{{ $fn }}-embedding:{{ .Values.embedding.port }}"
                 - name: QDRANT_URL
                   value: "http://{{ $fn }}-qdrant:{{ .Values.qdrant.port }}"
+                {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 16 }}{{- end }}
                 - name: REDIS_URL
                   value: {{ include "velai.agentRedisUrl" . | quote }}
               envFrom:

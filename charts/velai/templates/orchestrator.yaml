@@ -62,6 +62,7 @@ spec:
             - name: REMEDIATION_BASE_URL
               value: "http://{{ $fn }}-remediation:{{ .Values.remediation.port }}"
             {{- end }}
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
             {{- if (.Values.orchestrator.autoscaling | default dict).enabled }}

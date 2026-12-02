@@ -18,8 +18,8 @@ spec:
     spec:
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
       {{- if .Values.security.hardened }}
-      # Redis makes no Kubernetes API calls. uid/gid 999 is the `redis` account in redis:7-alpine,
-      # which owns /data in the image.
+      # Redis makes no Kubernetes API calls. uid/gid 999 is the `redis` account in the redis and
+      # redis-stack images; fsGroup makes the /data emptyDir writable for it.
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -32,12 +32,49 @@ spec:
           image: {{ .Values.redis.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
+          {{- with .Values.redis.command }}
+          # redis-stack-server loads the RediSearch / RedisJSON modules the RCA agent's LangGraph
+          # checkpointer needs (without them it silently falls back to in-memory state).
+          command: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - "--port"
+            - {{ .Values.redis.port | quote }}
+            # No persistence: queues, chat history and checkpoints are working state, and the
+            # durable records live in PostgreSQL / Qdrant.
+            - "--appendonly"
+            - "no"
+            - "--save"
+            - ""
+            - "--dir"
+            - "/data"
+            {{- if .Values.redis.auth }}
+            - "--requirepass"
+            - "$(REDIS_PASSWORD)"
+            {{- end }}
+          {{- with (include "velai.redisPasswordEnv" $ | trim) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
           ports:
             - containerPort: {{ .Values.redis.port }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          startupProbe:
+            tcpSocket: { port: {{ .Values.redis.port }} }
+            periodSeconds: 5
+            failureThreshold: 60
           readinessProbe:
             tcpSocket: { port: {{ .Values.redis.port }} }
             initialDelaySeconds: 5
+          livenessProbe:
+            tcpSocket: { port: {{ .Values.redis.port }} }
+            periodSeconds: 20
           resources: {{- toYaml .Values.redis.resources | nindent 12 }}
+      volumes:
+        - name: data
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

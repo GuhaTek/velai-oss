@@ -345,14 +345,24 @@ eso:
 external-secrets:
   installCRDs: true
 
-# ── In-cluster Redis (orchestrator queue + console history) ──────────────────
+# ── In-cluster Redis (orchestrator queue + correlation, console history, RCA state) ──
+# Redis Stack (RediSearch + RedisJSON): the RCA agent's LangGraph checkpointer indexes with
+# RediSearch, and on plain Redis it silently falls back to in-memory state (an investigation is lost
+# when the pod restarts). Password-protected; the password is generated into <fullname>-redis-auth.
 redis:
   enabled: true
-  image: "redis:7-alpine"
+  image: "redis/redis-stack-server:7.2.0-v20"
+  command: ["redis-stack-server"]   # [] to use the image's own entrypoint (e.g. a plain redis image)
   port: 6379
+  auth: true
+  existingSecret: ""                # pre-created Secret with key REDIS_PASSWORD; empty = generated
+  # Use your own Redis instead (it MUST have the RediSearch + RedisJSON modules, e.g. Redis Stack /
+  # Redis Enterprise — most plain managed Redis offerings don't). Include the password in the URL:
+  # redis://:<password>@host:6379/0. Set redis.enabled=false with it.
+  url: ""
   resources:
-    requests: { cpu: "50m", memory: "64Mi" }
-    limits:   { cpu: "250m", memory: "256Mi" }
+    requests: { cpu: "100m", memory: "512Mi" }
+    limits:   { cpu: "500m", memory: "1Gi" }
 
 # ── In-cluster PostgreSQL (durable chat/incident history) ────────────────────
 # Provides DATABASE_URL to the console + agents. The password is auto-generated

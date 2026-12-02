@@ -72,6 +72,7 @@ spec:
               value: "http://{{ $fn }}-orchestrator:{{ .Values.orchestrator.port }}"
             - name: ONCALL_BASE_URL
               value: "http://{{ $fn }}-oncall:{{ .Values.oncall.port }}"
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
             - name: POD_NAMESPACE

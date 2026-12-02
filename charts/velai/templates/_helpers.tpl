@@ -238,9 +238,33 @@ imagePullSecrets:
 {{- end -}}
 
 {{- define "velai.redisUrl" -}}
-{{- if .Values.redis.enabled -}}
+{{- if .Values.redis.url -}}
+{{- .Values.redis.url -}}
+{{- else if .Values.redis.enabled -}}
+{{- if .Values.redis.auth -}}
+redis://:$(REDIS_PASSWORD)@{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}
+{{- else -}}
 redis://{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}
 {{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Secret holding REDIS_PASSWORD: redis.existingSecret, else the generated <fullname>-redis-auth. */}}
+{{- define "velai.redisSecretName" -}}
+{{- .Values.redis.existingSecret | default (printf "%s-redis-auth" (include "velai.fullname" .)) -}}
+{{- end -}}
+
+{{/* REDIS_PASSWORD env for a Redis client of the in-chart Redis with auth on. MUST come before
+     REDIS_URL in the env list: the kubelet expands $(REDIS_PASSWORD) inside REDIS_URL only from
+     variables defined earlier. Emits nothing otherwise. Call with $. */}}
+{{- define "velai.redisPasswordEnv" -}}
+{{- if and .Values.redis.enabled .Values.redis.auth (not .Values.redis.url) }}
+- name: REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "velai.redisSecretName" . }}
+      key: REDIS_PASSWORD
+{{- end }}
 {{- end -}}
 
 {{/* One key out of <fullname>-agent-keys (agent-keys.yaml). Call with (dict "root" $ "key" "<KEY>"). */}}
@@ -308,7 +332,13 @@ annotations:
 
 {{/* The agents' shared Redis (DB 1 — the orchestrator/console use DB 0). */}}
 {{- define "velai.agentRedisUrl" -}}
+{{- if .Values.redis.url -}}
+{{- regexReplaceAll "/[0-9]+$" .Values.redis.url "" }}/1
+{{- else if .Values.redis.auth -}}
+redis://:$(REDIS_PASSWORD)@{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}/1
+{{- else -}}
 redis://{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}/1
+{{- end -}}
 {{- end -}}
 
 {{/*

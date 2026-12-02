@@ -275,7 +275,9 @@ install without any of this, set `observability.enabled=false`.
 | `adminConsole.rbac.extraDeployments` | `[]` | foreign-owned or standalone Deployment names the console may `patch` (Save & Apply restart, on/off scale) |
 | `adminConsole.rbac.extraExternalSecrets` | `[]` | foreign-owned ExternalSecret names the console may `get`/`patch` (Save & Apply force-sync) |
 | `postgresql.enabled` | `true` | in-cluster DB; set `externalUrl` to use your own |
-| `redis.enabled` | `true` | in-cluster Redis |
+| `redis.enabled` | `true` | in-cluster Redis Stack (RediSearch + RedisJSON — required by the RCA agent's checkpointer) |
+| `redis.auth` / `redis.existingSecret` | `true` / `""` | Redis password, generated into `<fullname>-redis-auth` and kept across upgrades |
+| `redis.url` | `""` | use your own Redis Stack instead (`redis.enabled=false`); the password in this URL is visible in the pod spec |
 | `security.hardened` | `true` | no privilege escalation, all capabilities dropped, RuntimeDefault seccomp on the VelAI workloads + Redis; non-root uid 10001, startup probe and preStop drain on orchestrator / on-call / console |
 | `security.readOnlyRootFilesystem` | `true` | read-only root filesystem (+ `/tmp` emptyDir) for orchestrator, on-call and conversation |
 | `orchestrator.autoscaling.enabled` / `conversation.autoscaling.enabled` | `false` | CPU HPA; takes the replica count over from the Admin Console's on/off switch; orchestrator needs `redis.enabled` |

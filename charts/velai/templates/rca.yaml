@@ -45,6 +45,7 @@ spec:
             {{- include "velai.protectEnv" (dict "p" .Values.rca.protected) | nindent 12 }}
             {{- include "velai.agentKeyEnv" (dict "root" . "key" "RCA_API_KEY") | nindent 12 }}
             {{- include "velai.agentKeyEnv" (dict "root" . "key" "QDRANT_API_KEY") | nindent 12 }}
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.agentRedisUrl" . | quote }}
             - name: QDRANT_URL
