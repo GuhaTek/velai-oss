@@ -284,6 +284,17 @@ The install stops with a clear message for combinations that can't work (e.g. RC
 the meeting bot without Redis), and `helm install` prints warnings for risky ones (RCA without MCP
 servers, licensed agents without any configuration source).
 
+## Incident Flow (Admin Console)
+
+The console's Incident Flow view shows each agent step of an incident (which step ran, failed, and
+which tool / query it used). The agents write those steps to an OpenSearch index you choose: in the
+console open **Admin Configuration → OpenSearch**, enter URL, user, password and events index (e.g.
+`velai-incident-events`), save, then **Save & Apply** (or restart the agents) so they pick it up.
+Needs `externalSecrets.enabled` (the values reach the orchestrator, on-call, RCA and conversation agents
+through ESO; only those four values, never the rest of the console's configuration). You can point it
+at the in-chart OpenSearch (`https://velai-observability-opensearch:9200`, user `admin`, password from
+the `velai-observability` Secret) or your own.
+
 ## Key values
 
 | Key | Default | Notes |
@@ -303,6 +314,7 @@ servers, licensed agents without any configuration source).
 | `pullRefresh.consoleNamespace` | `""` | release without its own console: the console namespace that refreshes its pull secret |
 | `consoleAccess.namespace` / `.serviceAccount` | `""` / `""` (= this release's SA name) | release without its own console: the console that may Save & Apply it (Role `<fullname>-console-apply`: get/patch on its ExternalSecrets and agent Deployments) |
 | `adminConsole.oidc.*` / `allowedDomain` | `""` | generic OIDC SSO (Google/JumpCloud/Okta) |
+| `adminConsole.ssoAllowedEmails` / `requireAssignedRole` / `signinUrl` / `chatHistoryTurns` | `""` / `false` / `""` / console default (5) | SSO address allow-list, reject users without a role, central sign-in page, chat context length — passed only when set |
 | `adminConsole.oidc.roleGroups` | `""` | IdP group → console role, e.g. `velai-admins=admin,velai-ops=operator,velai-viewers=member` (highest wins; a Users-page assignment overrides) |
 | `adminConsole.ingress.*` | disabled | expose the console |
 | `adminConsole.ingress.orchestratorPaths` | `[]` | paths on the console host routed to the orchestrator, e.g. `["/webhook"]` for alerts |

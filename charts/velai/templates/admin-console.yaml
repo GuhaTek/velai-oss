@@ -52,6 +52,27 @@ spec:
             {{- include "velai.secretBackendEnv" . | nindent 12 }}
             - name: AUTH_DISABLED
               value: "false"
+            {{- with .Values.adminConsole.ssoAllowedEmails }}
+            # SSO sign-in allowed only for these addresses (comma-separated), in addition to / instead
+            # of allowedDomain.
+            - name: SSO_ALLOWED_EMAILS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.adminConsole.requireAssignedRole }}
+            # Reject a signed-in user with no assigned role instead of admitting them as chat-only.
+            - name: REQUIRE_ASSIGNED_ROLE
+              value: "true"
+            {{- end }}
+            {{- with .Values.adminConsole.signinUrl }}
+            # Central sign-in page (https): /login redirects there.
+            - name: SIGNIN_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.adminConsole.chatHistoryTurns }}
+            # Prior chat turns sent as context (console default 5).
+            - name: CHAT_HISTORY_TURNS
+              value: {{ . | quote }}
+            {{- end }}
             - name: OIDC_ISSUER
               value: {{ .Values.adminConsole.oidc.issuer | quote }}
             - name: OIDC_CLIENT_ID
