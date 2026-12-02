@@ -205,6 +205,51 @@ helm upgrade velai velai/velai --version <chart-version> -n velai --reset-then-r
   (`<fullname>-console-apply`) on this release's ExternalSecrets and agent Deployments only. Each
   instance is its own release, so several instances of one agent keep separate credentials.
 
+## 7. Observability (traces, metrics, container logs)
+
+On by default (`observability.enabled: true`). The chart runs an in-cluster stack in the release
+namespace and points every agent and MCP server at it:
+
+| Component | What it does |
+|---|---|
+| OTel Collector | receives the agents' OTLP traces, metrics and logs |
+| OpenSearch + OpenSearch Dashboards | stores traces (`ss4o_traces-*`) and container logs (`ss4o_logs-*`); 30-day retention |
+| Prometheus + Grafana | stores metrics; Grafana ships the VelAI dashboards (folder **VelAI**) |
+| `otel-agent` DaemonSet | per-node pod CPU / memory |
+| `otel-logs` DaemonSet | ships every container's stdout/stderr in this namespace to OpenSearch |
+
+**Before installing:**
+
+- **cluster-admin** is needed: the stack creates two ClusterRoles (`otel-agent` reads node stats,
+  Prometheus discovers pods).
+- **Three PVCs** are created (OpenSearch 20Gi, Prometheus 4Gi, Grafana 4Gi) from the default
+  StorageClass; set `observability.*.persistence.storageClass` otherwise. The OpenSearch size
+  can't be changed through values after install — grow its PVC instead.
+- **`otel-logs` runs as root (uid 0)** with a read-only `hostPath` of `/var/log/pods`, because the
+  kubelet writes pod logs root-owned. All capabilities are dropped and its filesystem is
+  read-only, but a namespace enforcing the Pod Security `baseline`/`restricted` profile will
+  reject it — set `observability.logs.enabled=false` there.
+- The images are public (Docker Hub, ghcr.io). Mirror them and override the `observability.*.image`
+  values if your cluster can't pull from there.
+- Traces can contain model prompts/completions and logs contain whatever the agents print; agree
+  `observability.opensearch.retention.days` with your data-protection requirements.
+
+**Open the UIs** (passwords are generated into the `velai-observability` Secret):
+
+```bash
+kubectl -n velai get secret velai-observability -o jsonpath='{.data.GRAFANA_ADMIN_PASSWORD}' | base64 -d; echo
+kubectl -n velai port-forward svc/velai-observability-grafana 3000:3000        # Grafana, user admin
+kubectl -n velai get secret velai-observability -o jsonpath='{.data.OPENSEARCH_PASSWORD}' | base64 -d; echo
+kubectl -n velai port-forward svc/velai-observability-dashboards 5601:5601     # OpenSearch Dashboards, user admin
+```
+
+In OpenSearch Dashboards create the index pattern `ss4o_logs-*` and use **Discover** for logs.
+Only log lines written after `otel-logs` starts are shipped.
+
+To publish the UIs, set `observability.ingress` (TLS required; put an authenticating proxy in
+front — Prometheus and OpenSearch Dashboards have no login of their own here). For a lighter
+install without any of this, set `observability.enabled=false`.
+
 ## Key values
 
 | Key | Default | Notes |
@@ -231,6 +276,12 @@ helm upgrade velai velai/velai --version <chart-version> -n velai --reset-then-r
 | `adminConsole.rbac.extraExternalSecrets` | `[]` | foreign-owned ExternalSecret names the console may `get`/`patch` (Save & Apply force-sync) |
 | `postgresql.enabled` | `true` | in-cluster DB; set `externalUrl` to use your own |
 | `redis.enabled` | `true` | in-cluster Redis |
+| `observability.enabled` | `true` | in-cluster OTel Collector, OpenSearch, Prometheus, Grafana (section 7) |
+| `observability.logs.enabled` | `true` | ship container logs to OpenSearch (`otel-logs` DaemonSet, runs as root) |
+| `observability.opensearch.retention.days` | `30` | delete trace/log indices older than this |
+| `observability.opensearch.persistence.size` | `20Gi` | OpenSearch volume (traces + logs); not changeable after install |
+| `observability.existingSecret` | `""` | pre-created Secret with `OPENSEARCH_PASSWORD`, `OPENSEARCH_BASIC_AUTH`, `GRAFANA_ADMIN_PASSWORD`; generated + kept when empty |
+| `observability.ingress.*` | disabled | publish Grafana / Dashboards / Prometheus (TLS required) |
 
 Full list: [`values.yaml`](values.yaml).
 
@@ -246,5 +297,7 @@ Full list: [`values.yaml`](values.yaml).
 ```bash
 helm uninstall velai -n velai
 # the generated Postgres password, internal token and agent key secrets are kept by design; delete manually if wanted:
-kubectl -n velai delete secret velai-postgresql velai-internal velai-agent-keys
+kubectl -n velai delete secret velai-postgresql velai-internal velai-agent-keys velai-observability
+# the OpenSearch and Prometheus volumes are kept too (StatefulSet PVCs); delete them to drop stored traces/logs/metrics:
+kubectl -n velai delete pvc data-velai-observability-opensearch-0 data-velai-observability-prometheus-0
 ```

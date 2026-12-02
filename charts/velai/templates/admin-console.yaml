@@ -40,6 +40,12 @@ spec:
             {{- include "velai.licenseEnv" . | nindent 12 }}
             {{- include "velai.versionEnv" .Values.adminConsole.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
+            {{- with (include "velai.otelEnv" (dict "root" . "service" "admin-console") | trim) }}{{- . | nindent 12 }}{{- end }}
+            {{- if .Values.observability.enabled }}
+            # Dashboard metric cards query the in-chart Prometheus (server-side, fixed queries).
+            - name: PROMETHEUS_URL
+              value: "http://{{ include "velai.fullname" . }}-observability-prometheus:9090"
+            {{- end }}
             {{- include "velai.secretBackendEnv" . | nindent 12 }}
             - name: AUTH_DISABLED
               value: "false"

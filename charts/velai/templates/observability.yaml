@@ -1,0 +1,1034 @@
+{{- if .Values.observability.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $obs := .Values.observability -}}
+{{- $osHost := printf "%s-observability-opensearch" $fn -}}
+{{- $osSecure := $obs.opensearch.security.enabled -}}
+{{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
+{{- $secretName := include "velai.obsSecretName" . -}}
+{{- $rcaOn := (.Values.rca | default dict).enabled -}}
+{{- $metricsReceivers := ternary "otlp, prometheus/rca" "otlp" $rcaOn -}}
+# ============================================================================
+# VelAI observability stack (observability.enabled).
+#
+#   agents --OTLP--> OTel Collector (gateway) --traces + logs--> OpenSearch
+#                                              --metrics-------> Prometheus --> Grafana
+#   otel-agent DaemonSet (kubeletstats) --OTLP--> gateway   (per-pod CPU / memory)
+#   otel-logs  DaemonSet (filelog)      --OTLP--> gateway   (container logs; observability.logs)
+#   OpenSearch Dashboards  -> Discover (ss4o_logs-*) and Trace Analytics (ss4o_traces-*)
+#   Jaeger (opt-in)        -> same OpenSearch as its storage backend
+#
+# Single-node and PVC-backed. With observability.opensearch.security.enabled (the default) the
+# OpenSearch security plugin is ON: :9200 speaks HTTPS and requires the `admin` user, whose
+# password lives in the observability Secret (observability-secret.yaml) and reaches every client
+# through a secretKeyRef. The bootstrap generates self-signed server certs, so in-cluster clients
+# authenticate but do not verify the server certificate.
+# ============================================================================
+
+# ── OpenSearch (traces + logs store) — StatefulSet + PVC ────────────────────
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $osHost }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-opensearch
+spec:
+  serviceName: {{ $osHost }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: observability-opensearch
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: observability-opensearch
+    spec:
+      # OpenSearch makes no Kubernetes API calls.
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000        # the opensearch image's own uid
+        runAsGroup: 1000
+        fsGroup: 1000
+      {{- if $obs.opensearch.sysctlInitContainer }}
+      initContainers:
+        # OpenSearch wants vm.max_map_count >= 262144. OPT-IN ONLY (default false) — this is a
+        # PRIVILEGED container. With discovery.type=single-node the bootstrap check that enforces
+        # the limit is skipped, so the single-node stack does not need it.
+        - name: sysctl
+          image: {{ $obs.opensearch.sysctlImage | quote }}
+          command: ["sh", "-c", "sysctl -w vm.max_map_count=262144 || true"]
+          securityContext:
+            privileged: true
+      {{- end }}
+      containers:
+        - name: opensearch
+          image: {{ $obs.opensearch.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          env:
+            - name: discovery.type
+              value: "single-node"
+            {{- if $osSecure }}
+            # Security plugin ON: the entrypoint's demo-configuration bootstrap provisions TLS and
+            # the `admin` user from OPENSEARCH_INITIAL_ADMIN_PASSWORD. No password => no start.
+            - name: OPENSEARCH_INITIAL_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_PASSWORD
+            {{- else }}
+            # NO AUTHENTICATION: :9200 accepts any read or write from anything that can reach it.
+            - name: DISABLE_SECURITY_PLUGIN
+              value: "true"
+            - name: DISABLE_INSTALL_DEMO_CONFIG
+              value: "true"
+            {{- end }}
+            - name: bootstrap.memory_lock
+              value: "false"
+            - name: OPENSEARCH_JAVA_OPTS
+              value: {{ $obs.opensearch.javaOpts | quote }}
+            - name: cluster.name
+              value: velai-observability
+          ports:
+            - { containerPort: 9200, name: http }
+            - { containerPort: 9600, name: metrics }
+          readinessProbe:
+            {{- if $osSecure }}
+            # exec, not httpGet: with the security plugin on, an unauthenticated GET returns 401.
+            # curl reads the password from the container's own env, so it stays out of the manifest.
+            exec:
+              command:
+                - sh
+                - -c
+                - >-
+                  curl -sk -o /dev/null -f
+                  -u "admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD"
+                  https://localhost:9200/_cluster/health
+            {{- else }}
+            httpGet: { path: /_cluster/health, port: 9200 }
+            {{- end }}
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            {{- toYaml $obs.opensearch.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /usr/share/opensearch/data
+      {{- if $obs.opensearch.persistence.existingClaim }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $obs.opensearch.persistence.existingClaim | quote }}
+      {{- end }}
+  {{- if not $obs.opensearch.persistence.existingClaim }}
+  # NOTE: volumeClaimTemplates cannot be changed on an existing StatefulSet, so changing
+  # persistence.size after install fails `helm upgrade`. Grow the bound PVC directly instead.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if $obs.opensearch.persistence.storageClass }}
+        storageClassName: {{ $obs.opensearch.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $obs.opensearch.persistence.size | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $osHost }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-opensearch
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: observability-opensearch
+  ports:
+    - { port: 9200, targetPort: 9200, name: http }
+---
+# ── OpenSearch Dashboards (Discover / Trace Analytics UI) ───────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-observability-dashboards-config
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+data:
+  opensearch_dashboards.yml: |
+    server.host: "0.0.0.0"
+    opensearch.hosts: ["{{ $osUrl }}"]
+    # Self-signed certs from the demo-configuration bootstrap — authenticate, don't verify.
+    opensearch.ssl.verificationMode: none
+    {{- if $osSecure }}
+    opensearch_security.enabled: true
+    opensearch.username: "admin"
+    # ${VAR} is interpolated from the process environment, so the password comes from the
+    # secretKeyRef on the Deployment and never sits in this ConfigMap.
+    opensearch.password: "${OPENSEARCH_PASSWORD}"
+    opensearch.requestHeadersWhitelist: ["securitytenant", "Authorization"]
+    {{- else }}
+    opensearch_security.enabled: false
+    {{- end }}
+    # Observability plugin (Trace Analytics / logs) reads the collector's ss4o_traces-* / ss4o_logs-*.
+    data_source.enabled: true
+    workspace.enabled: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-observability-dashboards
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-dashboards
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 1080   # OpenSearch Dashboards is a slow cold start
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: observability-dashboards
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: observability-dashboards
+    spec:
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000        # the opensearch-dashboards image's own uid
+        runAsGroup: 1000
+      containers:
+        - name: dashboards
+          image: {{ $obs.opensearch.dashboardsImage | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          {{- if $osSecure }}
+          env:
+            # Interpolated into opensearch.password in the config above.
+            - name: OPENSEARCH_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_PASSWORD
+          {{- end }}
+          ports:
+            - { containerPort: 5601, name: http }
+          volumeMounts:
+            - name: config
+              mountPath: /usr/share/opensearch-dashboards/config/opensearch_dashboards.yml
+              subPath: opensearch_dashboards.yml
+          resources:
+            {{- toYaml $obs.opensearch.dashboardsResources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fn }}-observability-dashboards-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-observability-dashboards
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-dashboards
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: observability-dashboards
+  ports:
+    - { port: 5601, targetPort: 5601, name: http }
+---
+# ── OTel Collector — gateway (OTLP in; traces + logs -> OpenSearch, metrics -> Prometheus) ─
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-otel-collector-config
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+data:
+  collector.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    receivers:
+      otlp:
+        protocols:
+          grpc: { endpoint: 0.0.0.0:4317 }
+          http: { endpoint: 0.0.0.0:4318 }
+      {{- if $rcaOn }}
+      # RCA's business counters (rca_investigations_total, ...) are prometheus_client metrics on
+      # its /metrics, not OTLP — the collector pulls them so they reach Prometheus too.
+      prometheus/rca:
+        config:
+          scrape_configs:
+            - job_name: rca-agent
+              scrape_interval: 30s
+              metrics_path: /metrics
+              static_configs:
+                - targets: ["{{ $fn }}-rca-agent:{{ .Values.rca.port }}"]
+      {{- end }}
+    processors:
+      batch: {}
+    exporters:
+      opensearch:
+        http:
+          endpoint: "{{ $osUrl }}"
+          {{- if $osSecure }}
+          tls:
+            # Self-signed server cert from the demo-configuration bootstrap.
+            insecure_skip_verify: true
+          headers:
+            # Pre-encoded "admin:<password>" from the observability Secret, so the credential
+            # never lands in this ConfigMap.
+            Authorization: "Basic ${env:OPENSEARCH_BASIC_AUTH}"
+          {{- end }}
+        mapping:
+          mode: ss4o
+        # Don't crash/block while OpenSearch is still starting — retry + queue instead.
+        retry_on_failure:
+          enabled: true
+          max_elapsed_time: 300s
+        sending_queue:
+          enabled: true
+      prometheus:
+        endpoint: 0.0.0.0:8889
+        resource_to_telemetry_conversion: { enabled: true }
+    service:
+      extensions: [health_check]
+      telemetry:
+        logs: { level: info }
+      pipelines:
+        traces:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [opensearch]
+        metrics:
+          receivers: [{{ $metricsReceivers }}]
+          processors: [batch]
+          exporters: [prometheus]
+        # Container logs from the otel-logs DaemonSet (observability.logs) and any OTLP log
+        # emitter land in OpenSearch as ss4o_logs-*.
+        logs:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [opensearch]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-otel-collector
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: otel-collector
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 1080
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: otel-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: otel-collector
+    spec:
+      # The gateway only receives OTLP; kubeletstats (which needs API access) runs in otel-agent.
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true     # the contrib collector image runs as uid 10001
+      containers:
+        - name: collector
+          image: {{ $obs.collector.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          args: ["--config=/conf/collector.yaml"]
+          {{- if $osSecure }}
+          env:
+            # Interpolated into the exporter's Authorization header (see the ConfigMap above).
+            - name: OPENSEARCH_BASIC_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_BASIC_AUTH
+          {{- end }}
+          ports:
+            - { containerPort: 4317, name: otlp-grpc }
+            - { containerPort: 4318, name: otlp-http }
+            - { containerPort: 8889, name: prom }
+            - { containerPort: 13133, name: health }
+          readinessProbe:
+            httpGet: { path: /, port: 13133 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: 13133 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+          resources:
+            {{- toYaml $obs.collector.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fn }}-otel-collector-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-otel-collector
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: otel-collector
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: otel-collector
+  ports:
+    - { port: 4317, targetPort: 4317, name: otlp-grpc }
+    - { port: 4318, targetPort: 4318, name: otlp-http }
+    - { port: 8889, targetPort: 8889, name: prom }
+---
+# ── OTel Collector — node agent (DaemonSet, kubeletstats -> gateway) ─────────
+# Creates a ClusterRole (read nodes / node stats / pods), so the install needs cluster-admin.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fn }}-otel-agent
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fn }}-{{ .Release.Namespace }}-otel-agent
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "nodes/stats", "nodes/proxy", "pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fn }}-{{ .Release.Namespace }}-otel-agent
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fn }}-{{ .Release.Namespace }}-otel-agent
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fn }}-otel-agent
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-otel-agent-config
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+data:
+  agent.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    receivers:
+      kubeletstats:
+        collection_interval: 30s
+        auth_type: serviceAccount
+        endpoint: "https://${env:K8S_NODE_NAME}:10250"
+        insecure_skip_verify: true
+        metric_groups: [node, pod, container]
+    processors:
+      batch: {}
+    exporters:
+      otlp:
+        endpoint: "{{ $fn }}-otel-collector:4317"
+        tls: { insecure: true }
+        retry_on_failure:
+          enabled: true
+    service:
+      extensions: [health_check]
+      pipelines:
+        metrics:
+          receivers: [kubeletstats]
+          processors: [batch]
+          exporters: [otlp]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fn }}-otel-agent
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: otel-agent
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: otel-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: otel-agent
+    spec:
+      # ServiceAccount token intentionally mounted: kubeletstats authenticates to the kubelet with it.
+      serviceAccountName: {{ $fn }}-otel-agent
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true     # the contrib collector image runs as uid 10001
+      tolerations:
+        - operator: Exists     # every node, tainted ones included
+      containers:
+        - name: agent
+          image: {{ $obs.collector.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          args: ["--config=/conf/agent.yaml"]
+          env:
+            - name: K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - { containerPort: 13133, name: health }
+          readinessProbe:
+            httpGet: { path: /, port: 13133 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: 13133 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+          resources:
+            {{- toYaml $obs.collector.agentResources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fn }}-otel-agent-config
+{{- if $obs.logs.enabled }}
+---
+# ── OTel Collector — log agent (DaemonSet, filelog -> gateway) ───────────────
+# Tails every container log of this release's namespace on the node and forwards it over OTLP to
+# the gateway, which writes it to OpenSearch (ss4o_logs-*). The `container` operator parses the
+# CRI line format and derives k8s.namespace.name / k8s.pod.name / k8s.container.name from the file
+# path, so no Kubernetes API access (and no ServiceAccount token) is needed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-otel-logs-config
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+data:
+  logs.yaml: |
+    extensions:
+      health_check:
+        endpoint: 0.0.0.0:13133
+    receivers:
+      filelog:
+        include: ["/var/log/pods/{{ .Release.Namespace }}_*/*/*.log"]
+        # Never ship the log agent's own output — that would feed back on itself.
+        exclude: ["/var/log/pods/{{ .Release.Namespace }}_{{ $fn }}-otel-logs-*/*/*.log"]
+        start_at: end
+        include_file_path: true
+        operators:
+          - type: container
+            id: container-parser
+    processors:
+      batch: {}
+    exporters:
+      otlp:
+        endpoint: "{{ $fn }}-otel-collector:4317"
+        tls: { insecure: true }
+        retry_on_failure:
+          enabled: true
+    service:
+      extensions: [health_check]
+      pipelines:
+        logs:
+          receivers: [filelog]
+          processors: [batch]
+          exporters: [otlp]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fn }}-otel-logs
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: otel-logs
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: otel-logs
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: otel-logs
+    spec:
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      tolerations:
+        - operator: Exists     # pods on tainted nodes log too
+      containers:
+        - name: logs
+          image: {{ $obs.collector.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # uid 0 ONLY because the kubelet writes pod logs root:root 0640. Every capability is
+          # dropped (so root here cannot bypass file permissions, bind privileged ports or change
+          # ownership), escalation is off and the root filesystem is read-only; the one host path
+          # it sees is /var/log/pods, mounted read-only. A namespace enforcing the Pod Security
+          # "restricted" or "baseline" profile rejects this pod (runAsUser 0 / hostPath) — set
+          # observability.logs.enabled=false there.
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            readOnlyRootFilesystem: true
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          args: ["--config=/conf/logs.yaml"]
+          ports:
+            - { containerPort: 13133, name: health }
+          readinessProbe:
+            httpGet: { path: /, port: 13133 }
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: 13133 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          volumeMounts:
+            - name: config
+              mountPath: /conf
+            - name: podlogs
+              mountPath: /var/log/pods
+              readOnly: true
+          resources:
+            {{- toYaml $obs.logs.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fn }}-otel-logs-config
+        - name: podlogs
+          hostPath:
+            path: /var/log/pods
+            type: Directory
+{{- end }}
+---
+# ── Prometheus (metrics store) — StatefulSet + PVC ──────────────────────────
+# Creates a ClusterRole (pod discovery), so the install needs cluster-admin.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fn }}-observability-prometheus
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $fn }}-{{ .Release.Namespace }}-observability-prometheus
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "services", "endpoints", "pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $fn }}-{{ .Release.Namespace }}-observability-prometheus
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $fn }}-{{ .Release.Namespace }}-observability-prometheus
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fn }}-observability-prometheus
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-observability-prometheus-config
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 30s
+      external_labels: { cluster: velai }
+    scrape_configs:
+      # All velai_* app metrics + per-pod kubeletstats arrive here via the collector.
+      - job_name: otel-collector
+        static_configs:
+          - targets: ["{{ $fn }}-otel-collector:8889"]
+      # Also scrape any pod in this namespace annotated prometheus.io/scrape=true.
+      - job_name: kubernetes-pods
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces: { names: ["{{ .Release.Namespace }}"] }
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: "true"
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
+            action: replace
+            target_label: pod_app
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $fn }}-observability-prometheus
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-prometheus
+spec:
+  serviceName: {{ $fn }}-observability-prometheus
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: observability-prometheus
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: observability-prometheus
+    spec:
+      # ServiceAccount token intentionally mounted: kubernetes_sd_configs discovers pods via the API.
+      serviceAccountName: {{ $fn }}-observability-prometheus
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534       # prom/prometheus runs as nobody
+        runAsGroup: 65534
+        fsGroup: 65534
+      containers:
+        - name: prometheus
+          image: {{ $obs.prometheus.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          args:
+            - "--config.file=/etc/prometheus/prometheus.yml"
+            - "--storage.tsdb.path=/prometheus"
+            - "--storage.tsdb.retention.time={{ $obs.prometheus.retention }}"
+            {{- with $obs.prometheus.retentionSize }}
+            # Size cap: the oldest blocks are dropped before the PVC fills, whatever the time setting.
+            - "--storage.tsdb.retention.size={{ . }}"
+            {{- end }}
+          ports:
+            - { containerPort: 9090, name: http }
+          readinessProbe:
+            httpGet: { path: /-/ready, port: 9090 }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            {{- toYaml $obs.prometheus.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+            - name: data
+              mountPath: /prometheus
+      volumes:
+        - name: config
+          configMap:
+            name: {{ $fn }}-observability-prometheus-config
+        {{- if $obs.prometheus.persistence.existingClaim }}
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $obs.prometheus.persistence.existingClaim | quote }}
+        {{- end }}
+  {{- if not $obs.prometheus.persistence.existingClaim }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if $obs.prometheus.persistence.storageClass }}
+        storageClassName: {{ $obs.prometheus.persistence.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $obs.prometheus.persistence.size | quote }}
+  {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-observability-prometheus
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-prometheus
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: observability-prometheus
+  ports:
+    - { port: 9090, targetPort: 9090, name: http }
+---
+# ── Grafana (dashboards) — Deployment + PVC ─────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-observability-grafana-provisioning
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+data:
+  datasources.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: "http://{{ $fn }}-observability-prometheus:9090"
+        isDefault: true
+  dashboards.yaml: |
+    apiVersion: 1
+    providers:
+      - name: velai
+        orgId: 1
+        folder: VelAI
+        type: file
+        disableDeletion: false
+        editable: true
+        options:
+          path: /var/lib/grafana/dashboards
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-observability-grafana
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-grafana
+spec:
+  replicas: 1
+  progressDeadlineSeconds: 1080
+  # Recreate: a ReadWriteOnce volume can't be mounted by the new pod while the old one holds it.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: observability-grafana
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: observability-grafana
+    spec:
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472         # the grafana image's own uid
+        runAsGroup: 472
+        fsGroup: 472
+      containers:
+        - name: grafana
+          image: {{ $obs.grafana.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          env:
+            - name: GF_SECURITY_ADMIN_USER
+              value: "admin"
+            # From the observability Secret — never a literal in values or the manifest. Required:
+            # an unset GF_SECURITY_ADMIN_PASSWORD makes Grafana fall back to admin/admin.
+            - name: GF_SECURITY_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: GRAFANA_ADMIN_PASSWORD
+            - name: GF_USERS_ALLOW_SIGN_UP
+              value: "false"
+          ports:
+            - { containerPort: 3000, name: http }
+          readinessProbe:
+            httpGet: { path: /api/health, port: 3000 }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            {{- toYaml $obs.grafana.resources | nindent 12 }}
+          volumeMounts:
+            - name: provisioning-datasources
+              mountPath: /etc/grafana/provisioning/datasources
+            - name: provisioning-dashboards
+              mountPath: /etc/grafana/provisioning/dashboards
+            - name: dashboards
+              mountPath: /var/lib/grafana/dashboards
+            - name: storage
+              mountPath: /var/lib/grafana
+      volumes:
+        - name: provisioning-datasources
+          configMap:
+            name: {{ $fn }}-observability-grafana-provisioning
+            items: [{ key: datasources.yaml, path: datasources.yaml }]
+        - name: provisioning-dashboards
+          configMap:
+            name: {{ $fn }}-observability-grafana-provisioning
+            items: [{ key: dashboards.yaml, path: dashboards.yaml }]
+        - name: dashboards
+          configMap:
+            name: {{ $fn }}-observability-grafana-dashboards
+            optional: true
+        - name: storage
+          persistentVolumeClaim:
+            claimName: {{ $obs.grafana.persistence.existingClaim | default (printf "%s-observability-grafana" $fn) }}
+{{- if not $obs.grafana.persistence.existingClaim }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fn }}-observability-grafana
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- if $obs.grafana.persistence.storageClass }}
+  storageClassName: {{ $obs.grafana.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $obs.grafana.persistence.size | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-observability-grafana
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-grafana
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: observability-grafana
+  ports:
+    - { port: 3000, targetPort: 3000, name: http }
+{{- if $obs.jaeger.enabled }}
+---
+# ── Jaeger (opt-in) — all-in-one UI backed by the same OpenSearch ───────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-observability-jaeger
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-jaeger
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: observability-jaeger
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: observability-jaeger
+    spec:
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true     # jaegertracing/all-in-one runs as uid 10001
+      containers:
+        - name: jaeger
+          image: {{ $obs.jaeger.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          env:
+            - name: SPAN_STORAGE_TYPE
+              value: "elasticsearch"
+            - name: ES_SERVER_URLS
+              value: {{ $osUrl | quote }}
+            {{- if $osSecure }}
+            - name: ES_TLS_ENABLED
+              value: "true"
+            # Self-signed server cert from the demo-configuration bootstrap.
+            - name: ES_TLS_SKIP_HOST_VERIFY
+              value: "true"
+            - name: ES_USERNAME
+              value: "admin"
+            - name: ES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_PASSWORD
+            {{- else }}
+            - name: ES_TLS_ENABLED
+              value: "false"
+            {{- end }}
+          ports:
+            - { containerPort: 16686, name: ui }
+          resources:
+            {{- toYaml $obs.jaeger.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-observability-jaeger
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-jaeger
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: observability-jaeger
+  ports:
+    - { port: 16686, targetPort: 16686, name: ui }
+{{- end }}
+{{- end }}

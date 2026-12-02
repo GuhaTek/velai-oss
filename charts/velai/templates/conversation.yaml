@@ -36,6 +36,7 @@ spec:
             {{- include "velai.licenseEnv" . | nindent 12 }}
             {{- include "velai.versionEnv" .Values.conversation.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
+            {{- with (include "velai.otelEnv" (dict "root" . "service" "conversation") | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.mcpTokenEnv" . | nindent 12 }}
             {{- include "velai.protectEnv" (dict "p" .Values.conversation.protected) | nindent 12 }}
             {{- if .Values.oncall.enabled }}

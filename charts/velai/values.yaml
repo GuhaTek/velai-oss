@@ -378,6 +378,128 @@ consoleAccess:
   namespace: ""         # the console's namespace, e.g. velai
   serviceAccount: ""    # the console's ServiceAccount; empty = this release's ServiceAccount name
 
+# ── Observability (traces, metrics, container logs) ─────────────────────────
+# An in-cluster stack in the release namespace (templates/observability.yaml):
+#   OTel Collector (gateway)  receives the agents' OTLP traces/metrics/logs
+#   OpenSearch + Dashboards   stores traces (ss4o_traces-*) and container logs (ss4o_logs-*)
+#   Prometheus + Grafana      stores metrics; Grafana ships the VelAI dashboards (folder "VelAI")
+#   otel-agent DaemonSet      per-node pod CPU/memory (kubeletstats)
+#   otel-logs DaemonSet       every container's stdout/stderr in this namespace (logs.enabled)
+# Enabling it also gives every agent and MCP server OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_SERVICE_NAME.
+# Needs cluster-admin for the install (two ClusterRoles: otel-agent, prometheus) and three PVCs.
+# Passwords (OpenSearch admin, Grafana admin) are generated into <fullname>-observability on first
+# install and kept across upgrades; read them with
+#   kubectl -n <ns> get secret velai-observability -o jsonpath='{.data.GRAFANA_ADMIN_PASSWORD}' | base64 -d
+# Reach the UIs with port-forward (no ingress needed):
+#   kubectl -n <ns> port-forward svc/velai-observability-grafana    3000:3000
+#   kubectl -n <ns> port-forward svc/velai-observability-dashboards 5601:5601   # user: admin
+# The images are public upstream images; mirror them and override the image fields if your
+# cluster can't pull from Docker Hub / ghcr.io.
+observability:
+  enabled: true
+  # Pre-created Secret with OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH (base64 "admin:<password>")
+  # and GRAFANA_ADMIN_PASSWORD. Empty = the chart generates <fullname>-observability.
+  existingSecret: ""
+  opensearch:
+    image: "opensearchproject/opensearch:3.6.0"
+    dashboardsImage: "opensearchproject/opensearch-dashboards:3.6.0"
+    javaOpts: "-Xms512m -Xmx512m"
+    # Security plugin: HTTPS + an authenticated `admin` user on :9200. Set false ONLY for an
+    # unauthenticated plain-HTTP store (anything that can reach :9200 can read or delete it).
+    security:
+      enabled: true
+    # Index retention (an ISM policy applied by a post-install/upgrade hook Job). Traces carry
+    # model prompts/completions and logs carry whatever the agents print, so agree `days` with
+    # your data-protection requirements.
+    retention:
+      enabled: true
+      days: 30
+      indexPatterns:
+        - "ss4o_traces-*"
+        - "ss4o_metrics-*"
+        - "ss4o_logs-*"
+        - "jaeger-span-*"
+        - "jaeger-service-*"
+      policyId: "velai-observability-retention"
+      priority: 100
+      image: "curlimages/curl:8.11.1"
+      waitAttempts: 30      # the hook waits up to 30 x 10s for OpenSearch to start
+      waitSeconds: 10
+      backoffLimit: 2
+    # Privileged initContainer setting vm.max_map_count. Not needed for this single-node store
+    # (discovery.type=single-node skips the check); leave off unless OpenSearch asks for it.
+    sysctlInitContainer: false
+    sysctlImage: "busybox:1.36"
+    persistence:
+      # Traces AND container logs share this volume. It can't be resized through this value
+      # after install (StatefulSet volumeClaimTemplates are immutable) — grow the PVC instead.
+      size: "20Gi"
+      storageClass: ""      # empty = cluster default
+      existingClaim: ""     # reuse a pre-provisioned PVC
+    resources:
+      requests: { cpu: "250m", memory: "1Gi" }
+      limits:   { cpu: "1",    memory: "2Gi" }
+    dashboardsResources:
+      requests: { cpu: "100m", memory: "512Mi" }
+      limits:   { cpu: "500m", memory: "1Gi" }
+  collector:
+    image: "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.156.0"
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+    agentResources:         # otel-agent DaemonSet (per node)
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { cpu: "250m", memory: "256Mi" }
+  # Container logs: a per-node DaemonSet tails /var/log/pods/<namespace>_*/ and ships every line
+  # to OpenSearch (ss4o_logs-*, covered by retention above). It runs as uid 0 because the kubelet
+  # writes pod logs root-owned 0640 — all capabilities dropped, no privilege escalation, read-only
+  # root filesystem, read-only hostPath of /var/log/pods only. A namespace enforcing the Pod
+  # Security "baseline"/"restricted" profile rejects it: set enabled=false there. Only lines
+  # written after it starts are shipped.
+  logs:
+    enabled: true
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { cpu: "250m", memory: "256Mi" }
+  prometheus:
+    image: "prom/prometheus:v2.55.1"
+    retention: "35d"
+    retentionSize: "3GB"    # whichever comes first; keep ~25% of the PVC free
+    persistence:
+      size: "4Gi"
+      storageClass: ""
+      existingClaim: ""
+    resources:
+      requests: { cpu: "100m", memory: "512Mi" }
+      limits:   { cpu: "1",    memory: "1Gi" }
+  grafana:
+    image: "grafana/grafana:11.4.0"
+    persistence:
+      size: "4Gi"
+      storageClass: ""
+      existingClaim: ""
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+  # Optional Jaeger UI over the same OpenSearch (Dashboards' Trace Analytics covers traces without it).
+  jaeger:
+    enabled: false
+    image: "jaegertracing/all-in-one:1.62.0"
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+  # Publish the UIs on an Ingress. OFF by default: Prometheus and OpenSearch Dashboards have no
+  # login of their own here, so expose them only behind an authenticating proxy / internal-only
+  # ingress class. TLS is required — the template refuses to render without it.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    grafanaHost: ""         # e.g. grafana.velai.your-company.com
+    dashboardsHost: ""      # e.g. opensearch.velai.your-company.com
+    prometheusHost: ""      # e.g. prometheus.velai.your-company.com
+    tls: []                 # [{secretName: velai-obs-tls, hosts: [grafana.velai.your-company.com]}]
+
 serviceAccount:
   create: true
   name: ""

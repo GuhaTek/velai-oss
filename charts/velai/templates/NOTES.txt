@@ -6,6 +6,7 @@ Components:
 {{- if .Values.oncall.enabled }}  ✓ On-call agent{{- end }}
 {{- if .Values.redis.enabled }}  ✓ Redis{{- end }}
 {{- if .Values.postgresql.enabled }}  ✓ PostgreSQL{{- end }}
+{{- if .Values.observability.enabled }}  ✓ Observability (OTel Collector, OpenSearch, Prometheus, Grafana{{ if .Values.observability.logs.enabled }}, container logs{{ end }}){{- end }}
 
 1) Confirm the required Secrets exist (the agents fail closed without a valid licence):
    - {{ .Values.license.existingSecret }}  (licence bundle: VELAI_TENANT_SLUG / URL / KEY / CA)
@@ -24,6 +25,14 @@ Components:
    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "velai.fullname" . }}-admin-console {{ .Values.adminConsole.port }}:{{ .Values.adminConsole.port }}
    then browse http://localhost:{{ .Values.adminConsole.port }}
 {{- end }}
+{{- end }}
+
+{{- if .Values.observability.enabled }}
+{{- $fn := include "velai.fullname" . }}
+4) Observability UIs (passwords in Secret {{ include "velai.obsSecretName" . }}):
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $fn }}-observability-grafana 3000:3000      # Grafana (admin / GRAFANA_ADMIN_PASSWORD)
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $fn }}-observability-dashboards 5601:5601   # OpenSearch Dashboards (admin / OPENSEARCH_PASSWORD)
+   Logs: in OpenSearch Dashboards create index pattern ss4o_logs-* and open Discover.
 {{- end }}
 
 Full docs: https://github.com/GuhaTek/velai-oss

@@ -351,3 +351,47 @@ Renders nothing when the release has no such objects. Callers `trim` it and nind
   verbs: ["get", "patch"]
 {{- end }}
 {{- end -}}
+
+{{/* ── Observability (templates/observability*.yaml) ─────────────────────────── */}}
+
+{{/* OTLP export env for an agent / MCP server. Emits nothing when observability.enabled is
+     false, so the agents render exactly as before. Call with (dict "root" $ "service" "<name>"). */}}
+{{- define "velai.otelEnv" -}}
+{{- if (.root.Values.observability | default dict).enabled }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: "http://{{ include "velai.fullname" .root }}-otel-collector:4318"
+- name: OTEL_SERVICE_NAME
+  value: {{ .service | quote }}
+{{- end }}
+{{- end -}}
+
+{{/* Secret holding the observability credentials (OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH,
+     GRAFANA_ADMIN_PASSWORD): observability.existingSecret, else the chart-generated one. */}}
+{{- define "velai.obsSecretName" -}}
+{{- .Values.observability.existingSecret | default (printf "%s-observability" (include "velai.fullname" .)) -}}
+{{- end -}}
+
+{{/* Container securityContext for the observability components: no privilege escalation, every
+     capability dropped, the runtime's default seccomp profile. */}}
+{{- define "velai.obsContainerSecurityContext" -}}
+allowPrivilegeEscalation: false
+capabilities:
+  drop:
+    - ALL
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+
+{{/* Pod scheduling for the observability Deployments/StatefulSets: the chart-wide nodeSelector,
+     tolerations and affinity, as the agents use. */}}
+{{- define "velai.obsScheduling" -}}
+{{- with .Values.nodeSelector }}
+nodeSelector: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.tolerations }}
+tolerations: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .Values.affinity }}
+affinity: {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
