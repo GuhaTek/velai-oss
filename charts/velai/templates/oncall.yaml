@@ -37,6 +37,7 @@ spec:
           ports:
             - containerPort: {{ .Values.oncall.port }}
           env:
+            {{- with (include "velai.consoleDatabaseEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.licenseEnv" . | nindent 12 }}
             {{- include "velai.versionEnv" .Values.oncall.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}

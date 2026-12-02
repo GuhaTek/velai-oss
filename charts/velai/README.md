@@ -284,6 +284,17 @@ The install stops with a clear message for combinations that can't work (e.g. RC
 the meeting bot without Redis), and `helm install` prints warnings for risky ones (RCA without MCP
 servers, licensed agents without any configuration source).
 
+## Durable state database (Admin Console)
+
+The Admin Console, orchestrator and on-call agent share one PostgreSQL database (chat history,
+saved analyses, short incident IDs, on-call state). By default that's the in-chart PostgreSQL
+(`postgresql.enabled`). To use your own: in the console open **Admin Configuration → Durable state
+database**, save the DSN, then restart the console and **Save & Apply** the agents — the saved DSN
+replaces the in-chart one for all three (needs `externalSecrets.enabled`). You can then set
+`postgresql.enabled=false` to stop the in-chart database (copy its data first if you need it).
+Settings themselves (LLM keys, integrations, users) are not in this database: they live in the
+secret backend you chose (`secretBackend`).
+
 ## Incident Flow (Admin Console)
 
 The console's Incident Flow view shows each agent step of an incident (which step ran, failed, and

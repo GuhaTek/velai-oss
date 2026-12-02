@@ -1,5 +1,9 @@
 {{- /*
-Incident Flow connection (Admin Console -> Admin Configuration -> OpenSearch).
+Values the Admin Console saves in Admin Configuration for the agents:
+  * Incident Flow — the OpenSearch the agents write incident-step events to
+    (OPENSEARCH_URL / _USER / _EVENTS_INDEX / _PASSWORD), and
+  * Durable state database — the PostgreSQL DSN (DATABASE_URL) the console, orchestrator and
+    on-call share; when saved it replaces the in-chart PostgreSQL (velai.consoleDatabaseEnv).
 
 The console saves the OpenSearch the agents write incident-step events to (URL, user, events index,
 password) in its reserved "_config" settings scope. These ExternalSecrets bring ONLY those four
@@ -82,8 +86,10 @@ spec:
         key: {{ $base | quote }}
 {{- else if or (eq $b "gcp") (eq $b "oci") (eq $b "azure") }}
 {{- $store := dict "gcp" "velai-gcp" "oci" "velai-oci" "azure" "velai-azure" -}}
-{{- $flat := ternary (printf "%s--config-OPENSEARCH-" ($es.prefix | trimAll "/" | replace "/" "-" | replace "_" "-")) (printf "%s-_config-OPENSEARCH_" ($es.prefix | trimAll "/" | replace "/" "-")) (eq $b "azure") }}
-# Only the secrets named {{ $flat }}*; renamed back to OPENSEARCH_<field>.
+{{- $flat := ternary (printf "%s--config-" ($es.prefix | trimAll "/" | replace "/" "-" | replace "_" "-")) (printf "%s-_config-" ($es.prefix | trimAll "/" | replace "/" "-")) (eq $b "azure") }}
+{{- $keys := ternary "(OPENSEARCH-|DATABASE-URL)" "(OPENSEARCH_|DATABASE_URL)" (eq $b "azure") }}
+# Only the secrets named {{ $flat }}OPENSEARCH* / DATABASE*; the prefix is stripped (on Azure the
+# key names keep Key Vault's dashes, e.g. OPENSEARCH-URL — velai.eventsOpenSearchEnv maps them).
 apiVersion: external-secrets.io/v1beta1
 kind: ExternalSecret
 metadata:
@@ -100,10 +106,10 @@ spec:
   dataFrom:
     - find:
         name:
-          regexp: "^{{ $flat }}"
+          regexp: "^{{ $flat }}{{ $keys }}"
       rewrite:
         - regexp:
             source: "{{ $flat }}(.*)"
-            target: "OPENSEARCH_$1"
+            target: "$1"
 {{- end }}
 {{- end }}

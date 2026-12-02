@@ -39,6 +39,7 @@ spec:
           ports:
             - containerPort: {{ .Values.adminConsole.port }}
           env:
+            {{- with (include "velai.consoleDatabaseEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.licenseEnv" . | nindent 12 }}
             {{- include "velai.versionEnv" .Values.adminConsole.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}

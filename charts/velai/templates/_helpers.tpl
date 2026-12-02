@@ -583,9 +583,10 @@ lifecycle:
 {{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $b := .Values.secretBackend -}}
-{{- $idx := ternary "OPENSEARCH_EVENTS-INDEX" "OPENSEARCH_EVENTS_INDEX" (eq $b "azure") -}}
+{{- $az := eq $b "azure" -}}
 {{- $pwSecret := ternary (printf "%s-events-opensearch-secret" $fn) (printf "%s-events-opensearch" $fn) (eq $b "aws") -}}
-{{- range $env, $key := dict "OPENSEARCH_URL" "OPENSEARCH_URL" "OPENSEARCH_USER" "OPENSEARCH_USER" "OPENSEARCH_EVENTS_INDEX" $idx }}
+{{- range $env := list "OPENSEARCH_URL" "OPENSEARCH_USER" "OPENSEARCH_EVENTS_INDEX" }}
+{{- $key := ternary ($env | replace "_" "-") $env $az }}
 - name: {{ $env }}
   valueFrom:
     secretKeyRef:
@@ -597,7 +598,25 @@ lifecycle:
   valueFrom:
     secretKeyRef:
       name: {{ $pwSecret }}
-      key: OPENSEARCH_PASSWORD
+      key: {{ ternary "OPENSEARCH-PASSWORD" "OPENSEARCH_PASSWORD" $az }}
+      optional: true
+{{- end }}
+{{- end -}}
+
+{{/* DATABASE_URL saved in the Admin Console (Admin Configuration -> Durable state database), for the
+     console, orchestrator and on-call (which share one database). A container `env` entry beats the
+     same name from `envFrom`, so a saved DSN replaces the in-chart PostgreSQL's (<fullname>-db);
+     optional, so until one is saved the variable is absent and the in-chart one applies.
+     Needs externalSecrets; synced by events-opensearch.yaml. Call with $. */}}
+{{- define "velai.consoleDatabaseEnv" -}}
+{{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $b := .Values.secretBackend -}}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ ternary (printf "%s-events-opensearch-secret" $fn) (printf "%s-events-opensearch" $fn) (eq $b "aws") }}
+      key: {{ ternary "DATABASE-URL" "DATABASE_URL" (eq $b "azure") }}
       optional: true
 {{- end }}
 {{- end -}}
