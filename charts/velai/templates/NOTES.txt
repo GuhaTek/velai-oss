@@ -36,4 +36,22 @@ Components:
    Logs: in OpenSearch Dashboards create index pattern ss4o_logs-* and open Discover.
 {{- end }}
 
+{{- $warn := list }}
+{{- if and (.Values.rca | default dict).enabled (not (include "velai.mcpEnabled" .)) }}
+{{- $warn = append $warn "rca is enabled but no MCP server is (mcp.<name>.enabled): the RCA agent has no tools to query your metrics/logs/cluster." }}
+{{- end }}
+{{- if and (or .Values.conversation.enabled .Values.rca.enabled .Values.remediation.enabled) (not .Values.externalSecrets.enabled) (not .Values.agentConfig.existingSecret) }}
+{{- $warn = append $warn "licensed agents are enabled but externalSecrets.enabled=false and no agentConfig.existingSecret: they receive no configuration (LLM keys, Slack, ...)." }}
+{{- end }}
+{{- if and .Values.oncall.enabled .Values.vexa.enabled (not .Values.externalSecrets.enabled) }}
+{{- $warn = append $warn "the meeting bot is on but externalSecrets.enabled=false: whisperlive runs on its built-in defaults and won't receive transcription settings saved in the Admin Console." }}
+{{- end }}
+{{- if $warn }}
+
+WARNINGS:
+{{- range $warn }}
+   ! {{ . }}
+{{- end }}
+{{- end }}
+
 Full docs: https://github.com/GuhaTek/velai-oss

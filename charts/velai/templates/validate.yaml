@@ -1,0 +1,10 @@
+{{- /*
+Install-time checks for combinations that cannot work. Renders nothing; a failed check stops the
+install with the reason, instead of pods that start and then quietly misbehave.
+(Vexa without Redis is checked in vexa.yaml, orchestrator autoscaling without Redis in
+orchestrator.yaml.)
+*/ -}}
+{{- $redis := or .Values.redis.enabled .Values.redis.url -}}
+{{- if and (or (.Values.rca | default dict).enabled (.Values.remediation | default dict).enabled) (not $redis) }}
+{{- fail "rca / remediation need Redis (redis.enabled=true, or redis.url for your own Redis Stack): RCA keeps its investigation state and remediation its sync watermarks there." }}
+{{- end }}

@@ -269,6 +269,21 @@ To publish the UIs, set `observability.ingress` (TLS required; put an authentica
 front — Prometheus and OpenSearch Dashboards have no login of their own here). For a lighter
 install without any of this, set `observability.enabled=false`.
 
+## What each agent needs (handled by the chart)
+
+| You enable | The chart also deploys / wires | Notes |
+|---|---|---|
+| (default) orchestrator, on-call, console | Redis Stack (password), PostgreSQL, ESO; agent URLs; observability; meeting bot (Vexa) | |
+| `rca.enabled` | Qdrant (API key), Redis DB 1, memory-retention CronJob; orchestrator + on-call get `RCA_BASE_URL` + `RCA_API_KEY` | enable MCP servers so RCA has tools |
+| `remediation.enabled` | Qdrant, embedding service, nightly ingest CronJob; orchestrator gets `REMEDIATION_BASE_URL` | set `remediation.allowedNamespaces` to let it act |
+| `conversation.enabled` | MCP token; on-call URL when on-call is in the release | |
+| `mcp.<name>.enabled` | MCP token Secret; config from `mcp.settingsScope` | `kubernetes` adds a ClusterRole |
+| any agent + `externalSecrets.enabled` | its config ExternalSecrets — every enabled agent is added to `externalSecrets.agents` automatically | |
+
+The install stops with a clear message for combinations that can't work (e.g. RCA, remediation or
+the meeting bot without Redis), and `helm install` prints warnings for risky ones (RCA without MCP
+servers, licensed agents without any configuration source).
+
 ## Key values
 
 | Key | Default | Notes |

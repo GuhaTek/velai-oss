@@ -369,7 +369,7 @@ Renders nothing when the release has no such objects. Callers `trim` it and nind
 {{- $deploys = uniq $deploys -}}
 {{- $ess := list -}}
 {{- if $root.Values.externalSecrets.enabled -}}
-{{- range $a := $root.Values.externalSecrets.agents }}{{ $ess = append $ess (printf "%s-%s-params" $fn $a) }}{{ $ess = append $ess (printf "%s-%s-secrets" $fn $a) }}{{ end -}}
+{{- range $a := splitList "," (include "velai.esAgents" $root) }}{{ $ess = append $ess (printf "%s-%s-params" $fn $a) }}{{ $ess = append $ess (printf "%s-%s-secrets" $fn $a) }}{{ end -}}
 {{- if $mcpOn }}{{ $ess = append $ess (printf "%s-mcp-params" $fn) }}{{ $ess = append $ess (printf "%s-mcp-secrets" $fn) }}{{ end -}}
 {{- end -}}
 {{- range $e := ($rbac.extraExternalSecrets | default list) }}{{ $ess = append $ess $e }}{{ end -}}
@@ -535,4 +535,17 @@ lifecycle:
       name: {{ include "velai.vexaSecretName" . }}
       key: BOT_CALLBACK_TOKEN
 {{- end }}
+{{- end -}}
+
+{{/* Agents that get a synced config Secret: externalSecrets.agents plus every agent this release
+     actually deploys, so enabling e.g. rca without also listing it can't leave it with no config.
+     Comma-joined; use with splitList ",". */}}
+{{- define "velai.esAgents" -}}
+{{- $out := list -}}
+{{- range .Values.externalSecrets.agents }}{{- if not (has . $out) }}{{- $out = append $out . -}}{{- end }}{{- end -}}
+{{- range $a := list "orchestrator" "oncall" "conversation" "rca" "remediation" }}
+{{- $cfg := index $.Values $a | default dict -}}
+{{- if and (kindIs "map" $cfg) $cfg.enabled (not (has $a $out)) }}{{- $out = append $out $a -}}{{- end }}
+{{- end -}}
+{{- join "," $out -}}
 {{- end -}}
