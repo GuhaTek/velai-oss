@@ -513,3 +513,26 @@ lifecycle:
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/* Secret holding BOT_CALLBACK_TOKEN (vexa-secret.yaml): vexa.existingSecret, else generated. */}}
+{{- define "velai.vexaSecretName" -}}
+{{- .Values.vexa.existingSecret | default (printf "%s-vexa" (include "velai.fullname" .)) -}}
+{{- end -}}
+
+{{/* On-call's meeting-transcription wiring (vexa.enabled): use the Vexa bot + collector instead of
+     the text-only `memory` provider, and the token that authenticates the bot's callbacks. */}}
+{{- define "velai.oncallVexaEnv" -}}
+{{- if .Values.vexa.enabled }}
+- name: TRANSCRIPTION_PROVIDER
+  value: "vexa"
+- name: VEXA_BOT_MANAGER_URL
+  value: "http://{{ include "velai.fullname" . }}-vexa-bot-manager:{{ .Values.vexa.port }}"
+- name: VEXA_COLLECTOR_URL
+  value: "http://{{ include "velai.fullname" . }}-transcription-collector:{{ .Values.vexa.port }}"
+- name: BOT_CALLBACK_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "velai.vexaSecretName" . }}
+      key: BOT_CALLBACK_TOKEN
+{{- end }}
+{{- end -}}

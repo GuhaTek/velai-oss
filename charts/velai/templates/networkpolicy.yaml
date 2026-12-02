@@ -310,9 +310,85 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/component
                 operator: In
-                values: [orchestrator, oncall, conversation, admin-console, rca-agent, remediation, remediation-ingest]
+                values: [orchestrator, oncall, conversation, admin-console, rca-agent, remediation, remediation-ingest,
+                         vexa-bot-manager, whisperlive, transcription-collector]
+        # Meeting-bot pods (created by vexa-bot-manager, not by this chart).
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vexa-bot
       ports:
         - { protocol: TCP, port: {{ .Values.redis.port }} }
+{{- end }}
+{{- if and .Values.oncall.enabled .Values.vexa.enabled }}
+---
+# ── Vexa: bot-manager <- on-call ────────────────────────────────────────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-vexa-bot-manager
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: vexa-bot-manager
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [oncall, admin-console]
+      ports:
+        - { protocol: TCP, port: {{ .Values.vexa.port }} }
+---
+# ── Vexa: whisperlive + transcription collector <- bot pods, bot-manager, on-call ─
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-vexa-pipeline
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [whisperlive, transcription-collector]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [vexa-bot-manager, oncall, whisperlive, transcription-collector]
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vexa-bot
+      ports:
+        - { protocol: TCP, port: {{ .Values.vexa.port }} }
+---
+# ── Vexa: bot phase callbacks -> on-call (token-checked by on-call) ─────────────
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-vexa-bot-callback
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: oncall
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vexa-bot
+      ports:
+        - { protocol: TCP, port: {{ .Values.oncall.port }} }
 {{- end }}
 {{- if .Values.postgresql.enabled }}
 ---

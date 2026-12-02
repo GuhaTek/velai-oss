@@ -205,6 +205,25 @@ helm upgrade velai velai/velai --version <chart-version> -n velai --reset-then-r
   (`<fullname>-console-apply`) on this release's ExternalSecrets and agent Deployments only. Each
   instance is its own release, so several instances of one agent keep separate credentials.
 
+## 6b. Meeting bot + live transcript (Vexa)
+
+On by default together with the on-call agent (`vexa.enabled: true`). When on-call opens a war room
+it starts a meeting bot (Google Meet / Teams / Zoom) that records the call, transcribes it with
+whisperlive and feeds the transcript into the incident summaries.
+
+| Pod | What |
+|---|---|
+| `velai-vexa-bot-manager` | starts one bot Job per live meeting (Role: Jobs, their Pods, per-Job Secrets) |
+| `velai-whisperlive` | speech-to-text; CPU by default (`vexa.whisperLive.gpu=true` for a GPU) |
+| `velai-transcription-collector` | stores transcript segments in Redis for on-call |
+| `velai-vexa-bot-prewarm` | one idle pod per node keeping the bot image cached (refreshed nightly) |
+| `vexa-bot-…` (Job) | the bot itself, one per live meeting, created at runtime |
+
+**Before installing:** whisperlive needs a node with about **3Gi free memory** (6Gi limit) and its image is about
+**6GB**; each live meeting adds a bot pod (250m CPU / 1Gi). Place whisperlive with
+`vexa.whisperLive.nodeSelector` / `tolerations` / `affinity` if you use a dedicated node pool. The bot needs
+outbound access to the meeting provider. Set `vexa.enabled=false` for a text-only on-call agent.
+
 ## 7. Observability (traces, metrics, container logs)
 
 On by default (`observability.enabled: true`). The chart runs an in-cluster stack in the release
@@ -275,6 +294,9 @@ install without any of this, set `observability.enabled=false`.
 | `adminConsole.rbac.extraDeployments` | `[]` | foreign-owned or standalone Deployment names the console may `patch` (Save & Apply restart, on/off scale) |
 | `adminConsole.rbac.extraExternalSecrets` | `[]` | foreign-owned ExternalSecret names the console may `get`/`patch` (Save & Apply force-sync) |
 | `postgresql.enabled` | `true` | in-cluster DB; set `externalUrl` to use your own |
+| `vexa.enabled` | `true` | meeting bot + live transcript with the on-call agent (section 6b) |
+| `vexa.whisperLive.resources` / `.gpu` / `.nodeSelector` | 3Gi/6Gi, `false`, `{}` | speech-to-text sizing and placement |
+| `vexa.botManager.maxConcurrentBots` | `15` | simultaneous meetings |
 | `redis.enabled` | `true` | in-cluster Redis Stack (RediSearch + RedisJSON — required by the RCA agent's checkpointer) |
 | `redis.auth` / `redis.existingSecret` | `true` / `""` | Redis password, generated into `<fullname>-redis-auth` and kept across upgrades |
 | `redis.url` | `""` | use your own Redis Stack instead (`redis.enabled=false`); the password in this URL is visible in the pod spec |

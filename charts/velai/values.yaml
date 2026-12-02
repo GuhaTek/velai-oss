@@ -110,6 +110,77 @@ oncall:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "1",    memory: "1Gi" }
 
+# ── Vexa meeting bot + live transcript (with the on-call agent) ─────────────
+# When on-call opens a war room it starts a meeting bot that joins the call (Google Meet / Teams /
+# Zoom), streams the audio to whisperlive (speech-to-text) and feeds the transcript to on-call's
+# summaries. Pods: vexa-bot-manager, whisperlive, transcription-collector, a bot-image pre-puller
+# per node, and one vexa-bot Job per live meeting (created at runtime by bot-manager).
+# Needs Redis. Set enabled=false for a text-only on-call agent (no bot, no live transcript).
+# Size: whisperlive needs a node with ~3Gi free (6Gi limit) and its image is ~6GB; each live
+# meeting adds a bot pod (250m / 1Gi request).
+vexa:
+  enabled: true
+  port: 8080
+  existingSecret: ""          # pre-created Secret with BOT_CALLBACK_TOKEN; empty = generated
+  botManager:
+    image: "velai-shared/vexa-bot-manager:latest"
+    botImage: "velai-shared/vexa-bot:latest"    # the per-meeting bot (Chrome)
+    replicas: 1
+    maxConcurrentBots: 15     # simultaneous meetings
+    maxActiveMs: "3600000"    # the bot leaves after 1h of meeting
+    botName: "VelAI Notetaker"
+    cameraEnabled: true       # show the logo tile
+    defaultAvatarUrl: ""      # empty = the VelAI logo shipped in the chart
+    transcribeEnabled: true
+    bot:                      # resources of each per-meeting bot pod
+      resources:
+        requests: { cpu: "250m", memory: "1Gi" }
+        limits:   { cpu: "1",    memory: "2Gi" }
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+    # Keep the bot image cached on every node so a bot joins faster (one idle container per node),
+    # re-pulled nightly by a small CronJob (kubectl rollout restart of the pre-puller).
+    prewarm:
+      enabled: true
+      priorityClassName: ""
+      nodeSelector: {}
+      tolerations: []         # empty = the chart-wide tolerations
+      refresh:
+        enabled: true
+        schedule: "0 3 * * *"
+        image: "registry.k8s.io/kubectl:v1.31.3"
+  whisperLive:
+    image: "velai-shared/whisperlive:latest"
+    replicas: 1
+    gpu: false                # true = request one nvidia.com/gpu (faster); CPU works
+    # Must name the model baked into the image (any other is downloaded at start, needing egress).
+    model: "large"
+    compute: "int8"           # int8 for CPU (float16 needs a GPU)
+    windowSeconds: "5"
+    vad: "true"               # skip non-speech audio (prevents invented phrases on silence)
+    minWindowSeconds: "0.4"
+    silenceRms: "0.005"
+    # Placement: empty = the chart-wide nodeSelector / tolerations / affinity. E.g. a dedicated node
+    # pool: nodeSelector {workload: whisperlive} + a matching toleration.
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    podAnnotations: {}        # e.g. {"karpenter.sh/do-not-disrupt": "true"} on Karpenter clusters
+    # Cache-hold DaemonSet for the large image on the nodes in prewarm.nodeSelector.
+    prewarm:
+      enabled: false
+      nodeSelector: {}
+    resources:
+      requests: { cpu: "250m", memory: "3Gi" }
+      limits:   { cpu: "2",    memory: "6Gi" }
+  collector:
+    image: "velai-shared/transcription-collector:latest"
+    replicas: 1
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+
 # ── Licensed agents (optional, all off by default) ───────────────────────────
 # Conversation, RCA and Remediation are paid add-ons: enable one only when your licence includes
 # it, point its image at your VelAI version (velai-shared/<agent>:<version>) and add it to

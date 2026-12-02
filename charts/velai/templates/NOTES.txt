@@ -5,6 +5,7 @@ Components:
 {{- if .Values.orchestrator.enabled }}  ✓ Orchestrator{{- end }}
 {{- if .Values.oncall.enabled }}  ✓ On-call agent{{- end }}
 {{- if .Values.redis.enabled }}  ✓ Redis{{- end }}
+{{- if and .Values.oncall.enabled .Values.vexa.enabled }}  ✓ Meeting bot + live transcript (Vexa){{- end }}
 {{- if .Values.postgresql.enabled }}  ✓ PostgreSQL{{- end }}
 {{- if .Values.observability.enabled }}  ✓ Observability (OTel Collector, OpenSearch, Prometheus, Grafana{{ if .Values.observability.logs.enabled }}, container logs{{ end }}){{- end }}
 
