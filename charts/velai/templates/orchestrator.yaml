@@ -8,8 +8,8 @@ metadata:
 spec:
   {{- /* Unset = the Admin Console owns on/off (scales 0/1); a number pins it from Helm. */}}
   {{- $orchHpa := (.Values.orchestrator.autoscaling | default dict).enabled }}
-  {{- if and $orchHpa (not .Values.redis.enabled) }}
-  {{- fail "orchestrator.autoscaling.enabled=true needs redis.enabled=true: more than one orchestrator replica shares its alert correlation state through Redis." }}
+  {{- if and $orchHpa (not (or .Values.redis.enabled .Values.redis.url)) }}
+  {{- fail "orchestrator.autoscaling.enabled=true needs Redis (redis.enabled=true or redis.url): more than one orchestrator replica shares its alert correlation state through Redis." }}
   {{- end }}
   {{- if and (not $orchHpa) (not (kindIs "invalid" .Values.orchestrator.replicas)) }}
   replicas: {{ .Values.orchestrator.replicas }}
@@ -65,8 +65,9 @@ spec:
             {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
-            {{- if (.Values.orchestrator.autoscaling | default dict).enabled }}
-            # Several replicas (HPA): alert correlation state must be shared, not per-pod memory.
+            {{- if or .Values.redis.enabled .Values.redis.url }}
+            # Alert correlation state in Redis (as in dev): survives a restart and is shared
+            # between replicas when autoscaling is on.
             - name: CORRELATION_STORE
               value: "redis"
             {{- end }}
