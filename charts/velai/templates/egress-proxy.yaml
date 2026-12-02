@@ -52,7 +52,12 @@ data:
     # ── The allowlist ────────────────────────────────────────────────────────
     # dstdomain matches the CONNECT target for HTTPS and the Host for plain HTTP. A leading
     # dot matches subdomains; an entry without one matches that exact name only.
-    acl allowed_dsts dstdomain "/etc/squid/allowlist.txt"
+    # -n: match the name only, never reverse-resolve an IP-literal request (a CONNECT to a bare IP
+    # must not pass because its PTR record happens to end in an allowed domain).
+    acl allowed_dsts dstdomain -n "/etc/squid/allowlist.txt"
+    # Always refused, even under an allowed suffix: public hostnames of arbitrary EC2 instances
+    # (anyone's server) that .amazonaws.com would otherwise admit.
+    acl denied_dsts dstdom_regex -n -i \.compute(-[0-9]+)?\.amazonaws\.com$ \.compute\.internal$
 
     acl SSL_ports port 443
     acl Safe_ports port 80
@@ -62,6 +67,7 @@ data:
     # Order matters: the denies come first so that nothing below can widen them.
     http_access deny !Safe_ports
     http_access deny CONNECT !SSL_ports
+    http_access deny denied_dsts
     http_access allow allowed_dsts
     # The rule that makes this an allowlist rather than a suggestion.
     http_access deny all
@@ -85,7 +91,7 @@ data:
 
     # Do not answer as a proxy to anything that has not been allowed above.
     http_access deny manager
-    dns_v4_first on
+    # (no dns_v4_first: obsolete since squid 5, which prefers a working address family itself)
     pid_filename none
     {{- with $ep.extraConfig }}
 

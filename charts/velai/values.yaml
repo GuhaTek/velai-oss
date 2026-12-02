@@ -626,8 +626,9 @@ egressProxy:
     - "api.newrelic.com"           # New Relic MCP server
     - "api.eu.newrelic.com"
     - "gitlab.com"                 # GitLab MCP server (gitlab.com); self-hosted -> extraAllowlist
-    # The widest entry: Bedrock, Secrets Manager, SSM, STS — and every S3 bucket. Prefer VPC
-    # endpoints (covered by networkPolicy.egress.vpcCidrs) and remove it when you can.
+    # The widest entry: Bedrock, Secrets Manager, SSM, STS — and every S3 bucket. EC2 public host
+    # names (*.compute*.amazonaws.com) are always refused by the proxy. Prefer VPC endpoints
+    # (covered by networkPolicy.egress.vpcCidrs) and remove this entry when you can.
     - ".amazonaws.com"
   # Your own additions: your LLM provider (e.g. api.openai.com, api.anthropic.com), a self-hosted
   # GitLab/Jira, your OIDC issuer, a Vault address outside the cluster, ...
@@ -667,6 +668,10 @@ observability:
   # OTLP endpoint for a release that doesn't run the stack, when consoleAccess.namespace isn't set
   # (e.g. http://velai-otel-collector.velai.svc.cluster.local:4318). Empty = automatic.
   remoteEndpoint: ""
+  # Namespaces allowed to send OTLP to this collector from outside its own namespace (agent-instance
+  # releases, e.g. ["velai-rca-primary", "velai-conversation-chat"]). [] = any namespace, needed
+  # while instances are added from the console; list them to narrow it.
+  collectorClientNamespaces: []
   # Pre-created Secret with OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH (base64 "admin:<password>")
   # and GRAFANA_ADMIN_PASSWORD. Empty = the chart generates <fullname>-observability.
   existingSecret: ""

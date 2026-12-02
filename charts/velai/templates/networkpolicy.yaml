@@ -498,9 +498,19 @@ spec:
         - { protocol: TCP, port: 4318 }
         - { protocol: TCP, port: 8889 }
         - { protocol: TCP, port: 13133 }
-    # Agent-instance releases in other namespaces export their telemetry here (OTLP only).
+    # Agent-instance releases in other namespaces export their telemetry here (OTLP only). Any
+    # namespace by default (the console creates velai-<type>-<name> namespaces on demand);
+    # observability.collectorClientNamespaces limits it to the listed ones.
     - from:
+        {{- with (.Values.observability.collectorClientNamespaces | default list) }}
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: {{- toYaml . | nindent 18 }}
+        {{- else }}
         - namespaceSelector: {}
+        {{- end }}
       ports:
         - { protocol: TCP, port: 4317 }
         - { protocol: TCP, port: 4318 }
