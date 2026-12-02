@@ -1,5 +1,5 @@
 {{- /*
-Network isolation for the VelAI pods (networkPolicy.enabled, default false).
+Network isolation for the VelAI pods (networkPolicy.enabled, default true).
 
 Default-deny ingress for every VelAI pod, then each component is opened only to the callers it
 actually has — in particular the datastores (PostgreSQL, Redis, Qdrant, OpenSearch) and the MCP
@@ -12,9 +12,9 @@ this chart renders. The bundled External Secrets Operator pods carry no such lab
 alone — their webhook is called by the Kubernetes API server, which no pod selector can match.
 
 REQUIRES A CNI THAT ENFORCES NETWORKPOLICY (Calico, Cilium, AWS VPC CNI with network policy on,
-...). On one that ignores them these objects are inert. On one that enforces them, check the
-public ingress path first (networkPolicy.ingressControllerNamespaces / publicIngressCidrs):
-a wrong value there cuts off the Admin Console, alert webhooks and Slack events.
+...). On one that ignores them these objects are inert. The public endpoints are open to any source
+unless networkPolicy.ingressControllerNamespaces / publicIngressCidrs narrow them — a wrong value
+there cuts off the Admin Console, alert webhooks and Slack events.
 networkPolicy.allowIntraNamespace=true restores "any pod may reach any pod" to rule the
 policies out during an incident.
 */}}
@@ -163,11 +163,13 @@ spec:
         - ipBlock: { cidr: {{ . | quote }} }
         {{- end }}
 {{- end }}
-{{- with $np.extraIngressNamespaces }}
+{{- $extraNs := $np.extraIngressNamespaces | default list -}}
+{{- with (.Values.consoleAccess | default dict).namespace }}{{- if not (has . $extraNs) }}{{- $extraNs = append $extraNs . -}}{{- end }}{{- end }}
+{{- with $extraNs }}
 ---
 # ── Other namespaces allowed in (networkPolicy.extraIngressNamespaces) ──────────
-# E.g. the namespace of the Admin Console that manages this release when it is an agent
-# instance, so the console's health checks and chat reach these agents.
+# Includes consoleAccess.namespace automatically: the Admin Console that manages this release when
+# it is an agent instance, so the console's health checks and chat reach these agents.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -192,9 +194,10 @@ spec:
 ---
 # ── Externally-reachable services ───────────────────────────────────────────────
 # The Admin Console UI and the orchestrator / on-call endpoints (alert webhooks, Slack events and
-# interactivity). Admitted from the in-cluster ingress controller's namespace(s) and from the CIDRs
-# in publicIngressCidrs — the latter for a cloud load balancer that sends traffic straight to the
-# pod IP (e.g. AWS ALB target-type=ip), which never passes through an ingress-controller pod.
+# interactivity), on their service ports only. By default from ANY source, so the install works
+# behind whatever ingress / load balancer the cluster uses; these endpoints authenticate at the
+# application layer (console login, webhook HMAC, Slack signature). Set
+# networkPolicy.ingressControllerNamespaces and/or publicIngressCidrs to admit only those sources.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -209,6 +212,7 @@ spec:
         values: [orchestrator, oncall, admin-console]
   policyTypes: [Ingress]
   ingress:
+    {{- if or $np.publicIngressCidrs $np.ingressControllerNamespaces }}
     - from:
         {{- range $np.publicIngressCidrs }}
         - ipBlock: { cidr: {{ . | quote }} }
@@ -219,6 +223,10 @@ spec:
               kubernetes.io/metadata.name: {{ . | quote }}
         {{- end }}
       ports:
+    {{- else }}
+    # No source restriction set: any source, on these ports only.
+    - ports:
+    {{- end }}
         - { protocol: TCP, port: {{ .Values.orchestrator.port }} }
         - { protocol: TCP, port: {{ .Values.oncall.port }} }
         - { protocol: TCP, port: {{ .Values.adminConsole.port }} }
@@ -485,6 +493,7 @@ spec:
         values: [observability-grafana, observability-dashboards, observability-prometheus]
   policyTypes: [Ingress]
   ingress:
+    {{- if or $np.publicIngressCidrs $np.ingressControllerNamespaces }}
     - from:
         {{- range $np.publicIngressCidrs }}
         - ipBlock: { cidr: {{ . | quote }} }
@@ -495,6 +504,10 @@ spec:
               kubernetes.io/metadata.name: {{ . | quote }}
         {{- end }}
       ports:
+    {{- else }}
+    # No source restriction set: any source, on these ports only.
+    - ports:
+    {{- end }}
         - { protocol: TCP, port: 3000 }
         - { protocol: TCP, port: 5601 }
         - { protocol: TCP, port: 9090 }

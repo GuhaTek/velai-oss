@@ -444,23 +444,24 @@ resourceGovernance:
       pods: "120"
 
 # ── Network isolation (NetworkPolicy) ───────────────────────────────────────
-# Default-deny ingress for the VelAI pods, then each component is opened only to its real callers
-# (PostgreSQL / Redis / Qdrant / OpenSearch / MCP servers are no longer reachable from every pod in
-# the namespace). Egress stays open (DNS + anywhere). The bundled External Secrets Operator pods
-# are not affected. Needs a CNI that enforces NetworkPolicy; on one that doesn't, it does nothing.
-# OFF by default: set ingressControllerNamespaces / publicIngressCidrs to match how traffic reaches
-# the Admin Console and webhooks in YOUR cluster first — a wrong value cuts them off.
+# Default-deny ingress for the VelAI pods, then each component is opened only to its real callers:
+# PostgreSQL, Redis, Qdrant, OpenSearch, the MCP servers and the agents' internal APIs are not
+# reachable from other pods in the namespace. The public endpoints (Admin Console, alert webhook,
+# Slack) stay reachable from any source unless you narrow them below. Egress stays open
+# (DNS + anywhere) unless egress.restrict. The bundled External Secrets Operator pods are not
+# affected. Needs a CNI that enforces NetworkPolicy (Calico, Cilium, AWS VPC CNI with network
+# policy on, ...); on one that doesn't, these objects do nothing.
 networkPolicy:
-  enabled: false
-  # Namespaces of the in-cluster ingress controller(s) allowed to reach the Admin Console,
-  # orchestrator and on-call agent.
-  ingressControllerNamespaces: ["ingress-nginx", "kube-system"]
-  # Source CIDRs also allowed in — for a cloud load balancer that sends traffic straight to pod IPs
-  # (e.g. AWS ALB target-type=ip). Narrow to your load balancer subnets. An empty list together with
-  # no matching controller namespace means "from nowhere".
-  publicIngressCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
-  # Other namespaces whose pods may reach the agents, e.g. the Admin Console's namespace when this
-  # release is an agent instance managed from there (see consoleAccess).
+  enabled: true
+  # Optional: admit public traffic (console / webhook / Slack ports) only from these. Leave BOTH
+  # empty to allow any source. If you set them, they must match how traffic reaches the pods in
+  # your cluster — the ingress controller's namespace (e.g. "ingress-nginx", "traefik",
+  # "istio-system"), and/or the load balancer's source CIDRs for one that targets pod IPs directly
+  # (e.g. AWS ALB target-type=ip). A wrong value cuts off the console, webhooks and Slack.
+  ingressControllerNamespaces: []
+  publicIngressCidrs: []
+  # Other namespaces whose pods may reach the agents. consoleAccess.namespace (the console that
+  # manages an agent-instance release) is added automatically.
   extraIngressNamespaces: []
   # Namespace running kube-dns / CoreDNS (DNS egress is allowed explicitly).
   dnsNamespace: "kube-system"

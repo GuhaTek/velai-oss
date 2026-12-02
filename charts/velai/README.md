@@ -283,8 +283,8 @@ install without any of this, set `observability.enabled=false`.
 | `resourceGovernance.limitRange.enabled` / `.quota.enabled` | `false` / `false` | namespace LimitRange defaults + ceiling, ResourceQuota totals; enable the LimitRange first |
 | `rca.memoryRetention.enabled` / `.days` | `true` / `90` | daily CronJob deleting RCA memory (Qdrant) older than `days`; `dryRun: true` to preview |
 | `rca.resources` | `3Gi` / `4Gi` memory | raised from 512Mi / 2Gi to the dev size; needs a node with 3Gi free |
-| `networkPolicy.enabled` | `false` | default-deny ingress for VelAI pods + per-component allows (datastores, MCP servers reachable only by their callers); needs an enforcing CNI |
-| `networkPolicy.ingressControllerNamespaces` / `publicIngressCidrs` | `[ingress-nginx, kube-system]` / RFC1918 | where Admin Console / webhook / Slack traffic comes from — set these before enabling |
+| `networkPolicy.enabled` | `true` | default-deny ingress for VelAI pods + per-component allows (datastores, MCP servers, agent APIs reachable only by their callers); needs an enforcing CNI |
+| `networkPolicy.ingressControllerNamespaces` / `publicIngressCidrs` | `[]` / `[]` (= any source) | optionally admit console / webhook / Slack traffic only from your ingress controller namespace or load-balancer CIDRs |
 | `egressProxy.enabled` | `false` | squid forward proxy with a destination allowlist; agents get `HTTP(S)_PROXY`. Add your LLM provider etc. to `egressProxy.extraAllowlist` |
 | `networkPolicy.egress.restrict` | `false` | only DNS, in-namespace, `egress.vpcCidrs` and the proxy are reachable (needs `egressProxy.enabled` + `networkPolicy.enabled`); enable after the proxy log shows no needed DENIED hosts |
 | `observability.enabled` | `true` | in-cluster OTel Collector, OpenSearch, Prometheus, Grafana (section 7) |
