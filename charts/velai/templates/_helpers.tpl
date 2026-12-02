@@ -577,3 +577,22 @@ lifecycle:
       optional: true
 {{- end }}
 {{- end -}}
+
+{{/* Spread an autoscaled agent's replicas across nodes and zones (soft: never blocks scheduling),
+     as in dev. Emits nothing unless <agent>.autoscaling.enabled. Call with
+     (dict "root" $ "agent" "orchestrator"|"conversation"). */}}
+{{- define "velai.topologySpread" -}}
+{{- $cfg := index .root.Values .agent | default dict -}}
+{{- if ($cfg.autoscaling | default dict).enabled }}
+topologySpreadConstraints:
+{{- range $key := list "kubernetes.io/hostname" "topology.kubernetes.io/zone" }}
+  - maxSkew: 1
+    topologyKey: {{ $key }}
+    whenUnsatisfiable: ScheduleAnyway
+    labelSelector:
+      matchLabels:
+        app.kubernetes.io/instance: {{ $.root.Release.Name }}
+        app.kubernetes.io/component: {{ $.agent }}
+{{- end }}
+{{- end }}
+{{- end -}}

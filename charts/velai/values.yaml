@@ -47,6 +47,14 @@ adminConsole:
   requireAssignedRole: false  # true = reject signed-in users with no assigned role (else chat-only member)
   signinUrl: ""           # central sign-in page (https), e.g. https://login.your-company.com/signin
   chatHistoryTurns: ~     # prior chat turns sent as context; empty = console default (5)
+  # Prometheus for the dashboard metric cards; empty = the in-chart one (observability.enabled).
+  prometheusUrl: ""
+  # TLS on the console's Incident Flow query to OpenSearch. verifySsl empty = verify (console
+  # default); set false for a self-signed OpenSearch (e.g. the in-chart one), or point caBundle at
+  # a CA file you mount into the console.
+  opensearch:
+    verifySsl: ~
+    caBundle: ""
   adminEmails: ""         # comma-separated emails granted the admin role
   sessionIdleMinutes: 30
   # Pre-created Secret with the admin-console runtime secrets:
@@ -87,6 +95,9 @@ orchestrator:
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "1",    memory: "1Gi" }
+  # Alert ingest queue: "inproc" (default, in memory) or "redis" (durable Redis Streams,
+  # at-least-once — what production uses in dev's chart; needs Redis).
+  queueBackend: "inproc"
   # CPU-based HPA (templates/hpa.yaml). OFF: the Admin Console switches this agent on/off by scaling
   # 0/1, and an HPA takes over the replica count. Needs redis.enabled (shared correlation store).
   autoscaling:
@@ -278,6 +289,7 @@ qdrant:
   persistence:
     enabled: true
     size: "10Gi"
+    snapshotsSize: "2Gi"      # /qdrant/snapshots (with security.hardened, as in dev)
     storageClass: ""
   resources:
     requests: { cpu: "100m", memory: "256Mi" }

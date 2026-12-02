@@ -30,6 +30,7 @@ spec:
       serviceAccountName: {{ include "velai.serviceAccountName" . }}
       {{- with (include "velai.agentPodSecurity" (dict "root" $) | trim) }}{{- . | nindent 6 }}{{- end }}
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- with (include "velai.topologySpread" (dict "root" $ "agent" "orchestrator") | trim) }}{{- . | nindent 6 }}{{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -66,6 +67,11 @@ spec:
             {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
+            {{- with .Values.orchestrator.queueBackend }}{{- if ne . "inproc" }}
+            # Durable alert ingest queue (Redis Streams).
+            - name: QUEUE_BACKEND
+              value: {{ . | quote }}
+            {{- end }}{{- end }}
             {{- if or .Values.redis.enabled .Values.redis.url }}
             # Alert correlation state in Redis (as in dev): survives a restart and is shared
             # between replicas when autoscaling is on.

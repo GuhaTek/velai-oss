@@ -22,6 +22,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- with (include "velai.topologySpread" (dict "root" $ "agent" "conversation") | trim) }}{{- . | nindent 6 }}{{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}

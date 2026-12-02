@@ -44,10 +44,25 @@ spec:
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
             {{- with (include "velai.otelEnv" (dict "root" . "service" "admin-console") | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
-            {{- if .Values.observability.enabled }}
-            # Dashboard metric cards query the in-chart Prometheus (server-side, fixed queries).
+            {{- $promUrl := "" }}
+            {{- if .Values.observability.enabled }}{{ $promUrl = printf "http://%s-observability-prometheus:9090" (include "velai.fullname" .) }}{{ end }}
+            {{- with (.Values.adminConsole.prometheusUrl | default $promUrl) }}
+            # Dashboard metric cards (server-side, fixed queries): adminConsole.prometheusUrl, else the
+            # in-chart Prometheus.
             - name: PROMETHEUS_URL
-              value: "http://{{ include "velai.fullname" . }}-observability-prometheus:9090"
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.adminConsole.opensearch }}
+            {{- if not (kindIs "invalid" .verifySsl) }}
+            # TLS verification on the console's Incident Flow query (code default: verify). false for a
+            # self-signed OpenSearch such as the in-chart one, or set caBundle.
+            - name: OPENSEARCH_VERIFY_SSL
+              value: {{ .verifySsl | quote }}
+            {{- end }}
+            {{- with .caBundle }}
+            - name: OPENSEARCH_CA_BUNDLE
+              value: {{ . | quote }}
+            {{- end }}
             {{- end }}
             {{- include "velai.secretBackendEnv" . | nindent 12 }}
             - name: AUTH_DISABLED

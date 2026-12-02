@@ -293,7 +293,8 @@ console open **Admin Configuration → OpenSearch**, enter URL, user, password a
 Needs `externalSecrets.enabled` (the values reach the orchestrator, on-call, RCA and conversation agents
 through ESO; only those four values, never the rest of the console's configuration). You can point it
 at the in-chart OpenSearch (`https://velai-observability-opensearch:9200`, user `admin`, password from
-the `velai-observability` Secret) or your own.
+the `velai-observability` Secret) or your own. The in-chart OpenSearch uses a self-signed certificate:
+set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can read the events.
 
 ## Key values
 
@@ -332,6 +333,10 @@ the `velai-observability` Secret) or your own.
 | `orchestrator.autoscaling.enabled` / `conversation.autoscaling.enabled` | `false` | CPU HPA; takes the replica count over from the Admin Console's on/off switch; orchestrator needs `redis.enabled` |
 | `podDisruptionBudget.enabled` | `true` | PDB (maxUnavailable 1) for agents with autoscaling on; nothing rendered otherwise |
 | `resourceGovernance.limitRange.enabled` / `.quota.enabled` | `false` / `false` | namespace LimitRange defaults + ceiling, ResourceQuota totals; enable the LimitRange first |
+| `qdrant.persistence.snapshotsSize` | `2Gi` | `/qdrant/snapshots` volume (Qdrant runs non-root as uid 1000 with `security.hardened`) |
+| `orchestrator.queueBackend` | `inproc` | `redis` = durable alert queue (Redis Streams, at-least-once) |
+| `adminConsole.prometheusUrl` | `""` | Prometheus for the console's metric cards; empty = the in-chart one |
+| `adminConsole.opensearch.verifySsl` / `caBundle` | console default (verify) / `""` | TLS on the console's Incident Flow query; `false` for the in-chart (self-signed) OpenSearch |
 | `rca.memoryRetention.enabled` / `.days` | `true` / `90` | daily CronJob deleting RCA memory (Qdrant) older than `days`; `dryRun: true` to preview |
 | `rca.resources` | `3Gi` / `4Gi` memory | raised from 512Mi / 2Gi to the dev size; needs a node with 3Gi free |
 | `networkPolicy.enabled` | `true` | default-deny ingress for VelAI pods + per-component allows (datastores, MCP servers, agent APIs reachable only by their callers); needs an enforcing CNI |
