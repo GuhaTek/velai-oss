@@ -443,7 +443,8 @@ spec:
 {{- end }}
 {{- if .Values.observability.enabled }}
 ---
-# ── Observability OpenSearch <- collector, Dashboards, Jaeger, retention job ────
+# ── Observability OpenSearch <- collector, Dashboards, Jaeger, retention job, and the agents +
+#    console when it is used as the Incident Flow store (Admin Configuration -> OpenSearch) ──
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -461,7 +462,8 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/component
                 operator: In
-                values: [otel-collector, observability-dashboards, observability-jaeger, observability-retention]
+                values: [otel-collector, observability-dashboards, observability-jaeger, observability-retention,
+                         orchestrator, oncall, rca-agent, conversation, admin-console]
       ports:
         - { protocol: TCP, port: 9200 }
 ---

@@ -1,0 +1,109 @@
+{{- /*
+Incident Flow connection (Admin Console -> Admin Configuration -> OpenSearch).
+
+The console saves the OpenSearch the agents write incident-step events to (URL, user, events index,
+password) in its reserved "_config" settings scope. These ExternalSecrets bring ONLY those four
+values to the agents (orchestrator, on-call, RCA, conversation), which read them key by key
+(velai.eventsOpenSearchEnv). The "_config" scope also holds e.g. DATABASE_URL and USER_ROLES, so it
+is never handed to an agent as a whole.
+Until the console has saved them, the agents' step events are a no-op and Incident Flow is empty.
+The agents read the values at start: restart them (console Save & Apply) after saving.
+Each backend names the entries differently (see the console's secret_backends.py):
+  aws    SSM /<prefix>/_config/OPENSEARCH_*  +  Secrets Manager JSON <prefix>/_config
+  vault  KV <prefix>/_config (fields)
+  gcp, oci  secrets <prefix>-_config-OPENSEARCH_*
+  azure  secrets <prefix>--config-OPENSEARCH-*  (Key Vault allows only [0-9a-zA-Z-])
+*/ -}}
+{{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $es := .Values.externalSecrets -}}
+{{- $b := .Values.secretBackend -}}
+{{- $base := printf "%s/_config" ($es.prefix | trimAll "/") -}}
+{{- if eq $b "aws" }}
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ $es.paramsStore }}
+  target:
+    name: {{ $fn }}-events-opensearch
+    creationPolicy: Owner
+  dataFrom:
+    - find:
+        path: "/{{ $base }}/"
+        name:
+          # matched against the full name (/<prefix>/_config/OPENSEARCH_URL), so unanchored
+          regexp: "OPENSEARCH_"
+      rewrite:
+        - regexp:
+            source: "/{{ $base }}/(.*)"
+            target: "$1"
+---
+# The password lives in the Secrets Manager JSON secret <prefix>/_config, which ESO extracts whole;
+# the agents take only OPENSEARCH_PASSWORD from it (secretKeyRef), never envFrom.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch-secret
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ $es.secretsStore }}
+  target:
+    name: {{ $fn }}-events-opensearch-secret
+    creationPolicy: Owner
+  dataFrom:
+    - extract:
+        key: {{ $base | quote }}
+{{- else if eq $b "vault" }}
+# Vault KV entry <prefix>/_config, extracted whole; the agents take only the four OPENSEARCH_* keys.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: velai-vault
+  target:
+    name: {{ $fn }}-events-opensearch
+    creationPolicy: Owner
+  dataFrom:
+    - extract:
+        key: {{ $base | quote }}
+{{- else if or (eq $b "gcp") (eq $b "oci") (eq $b "azure") }}
+{{- $store := dict "gcp" "velai-gcp" "oci" "velai-oci" "azure" "velai-azure" -}}
+{{- $flat := ternary (printf "%s--config-OPENSEARCH-" ($es.prefix | trimAll "/" | replace "/" "-" | replace "_" "-")) (printf "%s-_config-OPENSEARCH_" ($es.prefix | trimAll "/" | replace "/" "-")) (eq $b "azure") }}
+# Only the secrets named {{ $flat }}*; renamed back to OPENSEARCH_<field>.
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ index $store $b }}
+  target:
+    name: {{ $fn }}-events-opensearch
+    creationPolicy: Owner
+  dataFrom:
+    - find:
+        name:
+          regexp: "^{{ $flat }}"
+      rewrite:
+        - regexp:
+            source: "{{ $flat }}(.*)"
+            target: "OPENSEARCH_$1"
+{{- end }}
+{{- end }}

@@ -371,6 +371,7 @@ Renders nothing when the release has no such objects. Callers `trim` it and nind
 {{- if $root.Values.externalSecrets.enabled -}}
 {{- range $a := splitList "," (include "velai.esAgents" $root) }}{{ $ess = append $ess (printf "%s-%s-params" $fn $a) }}{{ $ess = append $ess (printf "%s-%s-secrets" $fn $a) }}{{ end -}}
 {{- if $mcpOn }}{{ $ess = append $ess (printf "%s-mcp-params" $fn) }}{{ $ess = append $ess (printf "%s-mcp-secrets" $fn) }}{{ end -}}
+{{- if $root.Values.secretBackend }}{{ $ess = append $ess (printf "%s-events-opensearch" $fn) }}{{ if eq $root.Values.secretBackend "aws" }}{{ $ess = append $ess (printf "%s-events-opensearch-secret" $fn) }}{{ end }}{{ end -}}
 {{- end -}}
 {{- range $e := ($rbac.extraExternalSecrets | default list) }}{{ $ess = append $ess $e }}{{ end -}}
 {{- $ess = uniq $ess -}}
@@ -548,4 +549,31 @@ lifecycle:
 {{- if and (kindIs "map" $cfg) $cfg.enabled (not (has $a $out)) }}{{- $out = append $out $a -}}{{- end }}
 {{- end -}}
 {{- join "," $out -}}
+{{- end -}}
+
+{{/* Incident Flow connection for an agent that writes incident-step events (orchestrator, on-call,
+     RCA, conversation): the four values the Admin Console saved, key by key from the Secret(s)
+     events-opensearch.yaml syncs (optional, so the agent starts before they are saved). Emits
+     nothing without externalSecrets. Call with $. */}}
+{{- define "velai.eventsOpenSearchEnv" -}}
+{{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $b := .Values.secretBackend -}}
+{{- $idx := ternary "OPENSEARCH_EVENTS-INDEX" "OPENSEARCH_EVENTS_INDEX" (eq $b "azure") -}}
+{{- $pwSecret := ternary (printf "%s-events-opensearch-secret" $fn) (printf "%s-events-opensearch" $fn) (eq $b "aws") -}}
+{{- range $env, $key := dict "OPENSEARCH_URL" "OPENSEARCH_URL" "OPENSEARCH_USER" "OPENSEARCH_USER" "OPENSEARCH_EVENTS_INDEX" $idx }}
+- name: {{ $env }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $fn }}-events-opensearch
+      key: {{ $key }}
+      optional: true
+{{- end }}
+- name: OPENSEARCH_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $pwSecret }}
+      key: OPENSEARCH_PASSWORD
+      optional: true
+{{- end }}
 {{- end -}}
