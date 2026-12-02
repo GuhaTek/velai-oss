@@ -354,6 +354,19 @@ mcp:
 internalToken:
   existingSecret: ""
 
+# RCA_API_KEY (the RCA alert webhook's bearer key) + QDRANT_API_KEY, generated into
+# <fullname>-agent-keys when RCA or remediation is on. Set existingSecret to supply your own
+# Secret with both keys (needed for GitOps, see below).
+agentKeys:
+  existingSecret: ""
+
+# GitOps (ArgoCD / Flux / helm template): these tools render without cluster access, so the chart
+# can't read back the passwords and tokens it generated and makes NEW ones on every sync, while
+# OpenSearch, Grafana and Redis keep the first. Pre-create the Secrets and set every
+# *.existingSecret (README "GitOps"). true = fail the render while any would still be generated.
+gitops:
+  requireExistingSecrets: false
+
 # ── Licence ──────────────────────────────────────────────────────────────────
 # The agents authenticate to the VelAI licence server on startup + daily. Create
 # the Secret below from the credential bundle you were issued (it holds

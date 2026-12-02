@@ -45,7 +45,7 @@ spec:
             - name: QDRANT__SERVICE__API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ $fn }}-agent-keys
+                  name: {{ include "velai.agentKeysSecretName" . }}
                   key: QDRANT_API_KEY
           readinessProbe:
             tcpSocket: { port: {{ .Values.qdrant.port }} }

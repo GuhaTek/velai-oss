@@ -11,3 +11,11 @@ orchestrator.yaml.)
 {{- if and (or (.Values.rca | default dict).enabled (.Values.remediation | default dict).enabled) (not $redis) }}
 {{- fail "rca / remediation need Redis (redis.enabled=true, or redis.url for your own Redis Stack): RCA keeps its investigation state and remediation its sync watermarks there." }}
 {{- end }}
+{{- /* GitOps (ArgoCD / Flux / helm template): `lookup` is empty there, so every generated Secret
+       would get new random values on each sync while OpenSearch, Grafana, Redis, ... keep the first
+       ones. gitops.requireExistingSecrets=true turns that into a hard check. */ -}}
+{{- if (.Values.gitops | default dict).requireExistingSecrets }}
+{{- with (include "velai.generatedSecrets" .) }}
+{{- fail (printf "gitops.requireExistingSecrets=true: these Secrets would be generated, and regenerated on every GitOps sync. Pre-create them and set: %s" .) }}
+{{- end }}
+{{- end }}

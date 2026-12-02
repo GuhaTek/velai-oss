@@ -267,12 +267,39 @@ redis://{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}
 {{- end }}
 {{- end -}}
 
+{{/* Secret with RCA_API_KEY + QDRANT_API_KEY: agentKeys.existingSecret, else generated (agent-keys.yaml). */}}
+{{- define "velai.agentKeysSecretName" -}}
+{{- (.Values.agentKeys | default dict).existingSecret | default (printf "%s-agent-keys" (include "velai.fullname" .)) -}}
+{{- end -}}
+
+{{/* "true" when rendered without cluster access (helm template, ArgoCD, Flux, client dry-run):
+     `lookup` then returns nothing, so the generated Secrets below can't find their previous values
+     and get NEW random ones on every render. kube-system always exists in a real cluster. */}}
+{{- define "velai.offlineRender" -}}
+{{- if not (lookup "v1" "Namespace" "" "kube-system") -}}true{{- end -}}
+{{- end -}}
+
+{{/* The Secrets this release would GENERATE (random on first install, read back with `lookup` on
+     upgrades), one "<value to set> (keys)" line each. Under helm template / ArgoCD / Flux they are
+     regenerated on every render, so set these instead. Comma-separated; empty = none. */}}
+{{- define "velai.generatedSecrets" -}}
+{{- $v := .Values -}}
+{{- $out := list -}}
+{{- if not $v.internalToken.existingSecret }}{{ $out = append $out "internalToken.existingSecret (INTERNAL_API_TOKEN, MCP_AUTH_TOKEN)" }}{{ end -}}
+{{- if and (or ($v.rca | default dict).enabled ($v.remediation | default dict).enabled) (not ($v.agentKeys | default dict).existingSecret) }}{{ $out = append $out "agentKeys.existingSecret (RCA_API_KEY, QDRANT_API_KEY)" }}{{ end -}}
+{{- if and (include "velai.obsOn" .) (not $v.observability.existingSecret) }}{{ $out = append $out "observability.existingSecret (OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH, GRAFANA_ADMIN_PASSWORD)" }}{{ end -}}
+{{- if and $v.redis.enabled $v.redis.auth (not $v.redis.existingSecret) }}{{ $out = append $out "redis.existingSecret (REDIS_PASSWORD)" }}{{ end -}}
+{{- if and $v.oncall.enabled $v.vexa.enabled (not $v.vexa.existingSecret) }}{{ $out = append $out "vexa.existingSecret (BOT_CALLBACK_TOKEN)" }}{{ end -}}
+{{- if and $v.postgresql.enabled (not $v.postgresql.externalUrl) }}{{ $out = append $out "postgresql.externalUrl (the in-chart PostgreSQL builds its DSN from a looked-up password)" }}{{ end -}}
+{{- join "; " $out -}}
+{{- end -}}
+
 {{/* One key out of <fullname>-agent-keys (agent-keys.yaml). Call with (dict "root" $ "key" "<KEY>"). */}}
 {{- define "velai.agentKeyEnv" -}}
 - name: {{ .key }}
   valueFrom:
     secretKeyRef:
-      name: {{ include "velai.fullname" .root }}-agent-keys
+      name: {{ include "velai.agentKeysSecretName" .root }}
       key: {{ .key }}
 {{- end -}}
 

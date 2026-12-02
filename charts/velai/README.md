@@ -311,6 +311,28 @@ at the in-chart OpenSearch (`https://velai-observability-opensearch:9200`, user 
 the `velai-observability` Secret) or your own. The in-chart OpenSearch uses a self-signed certificate:
 set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can read the events.
 
+## GitOps (ArgoCD, Flux, `helm template`)
+
+On first install the chart **generates** passwords and tokens and, on every upgrade, reads them back
+from the cluster with Helm's `lookup`. GitOps tools render the chart **without cluster access**, so
+`lookup` returns nothing and every sync generates **new** values. OpenSearch and Grafana keep the
+first password on their volumes, so logins fail; Redis clients and the server disagree until
+everything restarts. Plain `helm install` / `helm upgrade` is not affected.
+
+For GitOps, pre-create these Secrets (with your secret tooling, e.g. Sealed Secrets or ESO) and set:
+
+| Value | Secret keys | Needed when |
+|---|---|---|
+| `internalToken.existingSecret` | `INTERNAL_API_TOKEN`, `MCP_AUTH_TOKEN` | always |
+| `observability.existingSecret` | `OPENSEARCH_PASSWORD`, `OPENSEARCH_BASIC_AUTH` (base64 of `admin:<password>`), `GRAFANA_ADMIN_PASSWORD` | observability on (the console release) |
+| `redis.existingSecret` | `REDIS_PASSWORD` | in-chart Redis with `redis.auth` |
+| `vexa.existingSecret` | `BOT_CALLBACK_TOKEN` | on-call with the meeting bot |
+| `agentKeys.existingSecret` | `RCA_API_KEY`, `QDRANT_API_KEY` | RCA or remediation |
+| `postgresql.externalUrl` | — (a full DSN) | the in-chart PostgreSQL builds its DSN from a looked-up password, so use your own database |
+
+Set `gitops.requireExistingSecrets=true` to make the render fail while any of these would still be
+generated. A `helm install --dry-run` without cluster access also prints this list as a warning.
+
 ## Key values
 
 | Key | Default | Notes |
@@ -353,6 +375,8 @@ set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can
 | `orchestrator.queueBackend` | `inproc` | `redis` = durable alert queue (Redis Streams, at-least-once) |
 | `adminConsole.prometheusUrl` | `""` | Prometheus for the console's metric cards; empty = the in-chart one |
 | `adminConsole.opensearch.verifySsl` / `caBundle` | console default (verify) / `""` | TLS on the console's Incident Flow query; `false` for the in-chart (self-signed) OpenSearch |
+| `gitops.requireExistingSecrets` | `false` | fail the render while a password/token would be generated (GitOps, see above) |
+| `agentKeys.existingSecret` | `""` | your own Secret with `RCA_API_KEY` + `QDRANT_API_KEY` |
 | `rca.memoryRetention.enabled` / `.days` | `true` / `90` | daily CronJob deleting RCA memory (Qdrant) older than `days`; `dryRun: true` to preview |
 | `rca.resources` | `3Gi` / `4Gi` memory | raised from 512Mi / 2Gi to the dev size; needs a node with 3Gi free |
 | `networkPolicy.enabled` | `true` | default-deny ingress for VelAI pods + per-component allows (datastores, MCP servers, agent APIs reachable only by their callers); needs an enforcing CNI |
