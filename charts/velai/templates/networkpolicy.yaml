@@ -44,7 +44,13 @@ spec:
   policyTypes: [Ingress]
   # no ingress rules => deny all ingress (opened up again by the allow policies below)
 ---
-# ── Egress: DNS explicitly, everything else permitted ────────────────────────────
+# ── Egress ────────────────────────────────────────────────────────────────────
+# Unrestricted (default): one empty rule = allow all egress, in-cluster and off-cluster, IPv4 and
+# IPv6. NOT an ipBlock 0.0.0.0/0: Cilium (GKE Dataplane V2, AKS powered by Cilium) never matches
+# in-cluster endpoints with ipBlock rules, so that would cut agents off from Redis, Qdrant,
+# OpenSearch, the collector and each other.
+# Restricted (networkPolicy.egress.restrict): DNS + in-cluster pods + egress.vpcCidrs/extraCidrs;
+# everything else off-cluster only through the egress proxy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -57,6 +63,8 @@ spec:
       - { key: app.kubernetes.io/component, operator: Exists }
   policyTypes: [Egress]
   egress:
+{{- if $np.egress.restrict }}
+    # ── RESTRICTED (networkPolicy.egress.restrict) ──────────────────────────────
     # kube-dns / CoreDNS. Listed first and separately: its absence breaks every name lookup.
     - to:
         - namespaceSelector:
@@ -65,11 +73,12 @@ spec:
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
-{{- if $np.egress.restrict }}
-    # ── RESTRICTED (networkPolicy.egress.restrict) ──────────────────────────────
-    # Pods in this namespace (service-to-service, and the egress proxy itself).
+    # Pods in this namespace (service-to-service, and the egress proxy itself) and in the other
+    # namespaces (agent instance releases <-> the console release: collector, console API). Pod
+    # selectors, not CIDRs, so this also holds on Cilium.
     - to:
         - podSelector: {}
+        - namespaceSelector: {}
     # Private ranges reached directly: the Kubernetes API server, a managed database, cloud
     # services via private endpoints. Everything else off-cluster must go through the proxy.
     {{- range concat $np.egress.vpcCidrs $np.egress.extraCidrs }}
@@ -93,12 +102,11 @@ spec:
       app.kubernetes.io/component: egress-proxy
   policyTypes: [Egress]
   egress:
-    - to:
-        - ipBlock: { cidr: 0.0.0.0/0 }
+    - {}    # everything (IPv4 + IPv6); the squid allowlist is the boundary
 {{- else }}
-    # Everything else (LLM providers, Slack, Jira, the licence server, the Kubernetes API).
-    - to:
-        - ipBlock: { cidr: 0.0.0.0/0 }
+    # Allow all egress: DNS, in-cluster services, and off-cluster (LLM providers, Slack, Jira, the
+    # licence server, the Kubernetes API).
+    - {}
 {{- end }}
 {{- if .Values.egressProxy.enabled }}
 ---
