@@ -89,8 +89,9 @@ orchestrator:
   # sealed and unsealed at start into a RAM-backed tmpfs, so they never touch disk. The image
   # fetches its key from the VelAI licence server at start (licence-gated, bound to your
   # cluster). Images built for one tenant (velai-tenant/<slug>/...) instead need VELAI_SEAL_KEY.
+  # The published velai-shared/orchestrator images are protected (sealed) builds — keep this true for them.
   protected:
-    enabled: false
+    enabled: true
     tmpfsSize: "256Mi"
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
@@ -118,8 +119,9 @@ oncall:
   # sealed and unsealed at start into a RAM-backed tmpfs, so they never touch disk. The image
   # fetches its key from the VelAI licence server at start (licence-gated, bound to your
   # cluster). Images built for one tenant (velai-tenant/<slug>/...) instead need VELAI_SEAL_KEY.
+  # The published velai-shared/oncall images are protected (sealed) builds — keep this true for them.
   protected:
-    enabled: false
+    enabled: true
     tmpfsSize: "256Mi"
   resources:
     requests: { cpu: "100m", memory: "256Mi" }

@@ -304,7 +304,7 @@ set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can
 | `imagePullSecrets` | `[]` | docker-registry secret name(s) |
 | `license.existingSecret` | `velai-license` | licence bundle secret |
 | `license.clusterUid` | `""` | set to bind Guard 1 to this cluster (else read in-cluster) |
-| `orchestrator.protected.enabled` / `oncall.protected.enabled` | `false` | RAM tmpfs for protected (sealed) agent images |
+| `orchestrator.protected.enabled` / `oncall.protected.enabled` | `true` | RAM tmpfs for protected (sealed) agent images |
 | `internalToken.existingSecret` | `""` | agents' shared internal + MCP tokens (`INTERNAL_API_TOKEN`, `MCP_AUTH_TOKEN`); generated + kept when empty |
 | `mcp.<name>.enabled` / `mcp.<name>.image` | `false` / `velai-shared/mcp-<name>:latest` | built-in MCP servers: `kubernetes`, `prometheus`, `newrelic`, `opensearch`, `gitlab` |
 | `mcp.settingsScope` | `rca` | console scope the MCP credentials are synced from |
