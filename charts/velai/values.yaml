@@ -137,11 +137,14 @@ oncall:
 # meeting adds a bot pod (250m / 1Gi request).
 vexa:
   enabled: true
+  # Images below have no tag: they take the on-call image's tag (oncall.image), so pinning the
+  # on-call version pins the meeting bot too — every velai-shared image carries every release
+  # version. Add a tag (e.g. velai-shared/whisperlive:0.1.552) to pin one explicitly.
   port: 8080
   existingSecret: ""          # pre-created Secret with BOT_CALLBACK_TOKEN; empty = generated
   botManager:
-    image: "velai-shared/vexa-bot-manager:latest"
-    botImage: "velai-shared/vexa-bot:latest"    # the per-meeting bot (Chrome)
+    image: "velai-shared/vexa-bot-manager"
+    botImage: "velai-shared/vexa-bot"    # the per-meeting bot (Chrome)
     replicas: 1
     maxConcurrentBots: 15     # simultaneous meetings
     maxActiveMs: "3600000"    # the bot leaves after 1h of meeting
@@ -168,7 +171,7 @@ vexa:
         schedule: "0 3 * * *"
         image: "registry.k8s.io/kubectl:v1.31.3"
   whisperLive:
-    image: "velai-shared/whisperlive:latest"
+    image: "velai-shared/whisperlive"
     replicas: 1
     gpu: false                # true = request one nvidia.com/gpu (faster); CPU works
     # Must name the model baked into the image (any other is downloaded at start, needing egress).
@@ -192,7 +195,7 @@ vexa:
       requests: { cpu: "250m", memory: "3Gi" }
       limits:   { cpu: "2",    memory: "6Gi" }
   collector:
-    image: "velai-shared/transcription-collector:latest"
+    image: "velai-shared/transcription-collector"
     replicas: 1
     resources:
       requests: { cpu: "100m", memory: "256Mi" }

@@ -13,8 +13,7 @@ by this chart. Without this stack on-call uses its text-only `memory` transcript
 {{- if and .Values.oncall.enabled .Values.vexa.enabled }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $v := .Values.vexa -}}
-{{- $reg := .Values.image.registry -}}
-{{- $botImage := include "velai.image" (dict "registry" $reg "image" $v.botManager.botImage) -}}
+{{- $botImage := include "velai.vexaImage" (dict "root" $ "image" $v.botManager.botImage) -}}
 {{- if not (or .Values.redis.enabled .Values.redis.url) }}
 {{- fail "vexa.enabled=true needs Redis (redis.enabled=true or redis.url): the transcript segments flow through it. Set vexa.enabled=false for a text-only on-call agent." }}
 {{- end }}
@@ -84,7 +83,7 @@ spec:
         runAsUser: 10001
       containers:
         - name: bot-manager
-          image: {{ include "velai.image" (dict "registry" $reg "image" $v.botManager.image) | quote }}
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.botManager.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
@@ -204,7 +203,7 @@ spec:
         runAsUser: 10001
       containers:
         - name: whisperlive
-          image: {{ include "velai.image" (dict "registry" $reg "image" $v.whisperLive.image) | quote }}
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.whisperLive.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
@@ -301,7 +300,7 @@ spec:
       {{- end }}
       containers:
         - name: hold
-          image: {{ include "velai.image" (dict "registry" $reg "image" $v.whisperLive.image) | quote }}
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.whisperLive.image) | quote }}
           imagePullPolicy: IfNotPresent
           {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           command: ["sleep", "infinity"]
@@ -338,7 +337,7 @@ spec:
         runAsUser: 10001
       containers:
         - name: collector
-          image: {{ include "velai.image" (dict "registry" $reg "image" $v.collector.image) | quote }}
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.collector.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:

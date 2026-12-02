@@ -639,3 +639,17 @@ topologySpreadConstraints:
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/* A Vexa image reference. An image given WITHOUT a tag (e.g. "velai-shared/vexa-bot") takes the
+     on-call agent's tag, since the release pipeline tags every velai-shared image with every
+     release version (vexa-bot:0.1.552 exists alongside oncall:0.1.552), so the core-agents
+     command's pinned on-call version applies to the meeting bot too. An explicit tag wins.
+     Call with (dict "root" $ "image" <vexa.*.image>). */}}
+{{- define "velai.vexaImage" -}}
+{{- $img := .image -}}
+{{- if not (regexMatch ":[^/]+$" $img) -}}
+{{- $tag := regexFind ":[^/]+$" .root.Values.oncall.image | default ":latest" -}}
+{{- $img = printf "%s%s" $img $tag -}}
+{{- end -}}
+{{- include "velai.image" (dict "registry" .root.Values.image.registry "image" $img) -}}
+{{- end -}}

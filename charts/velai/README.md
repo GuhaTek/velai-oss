@@ -334,6 +334,7 @@ set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can
 | `adminConsole.rbac.extraExternalSecrets` | `[]` | foreign-owned ExternalSecret names the console may `get`/`patch` (Save & Apply force-sync) |
 | `postgresql.enabled` | `true` | in-cluster DB; set `externalUrl` to use your own |
 | `vexa.enabled` | `true` | meeting bot + live transcript with the on-call agent (section 6b) |
+| `vexa.*.image` | `velai-shared/<name>` (no tag) | an untagged Vexa image takes the on-call image's tag (`oncall.image`), so pinning on-call pins the meeting bot; add a tag to pin one explicitly |
 | `vexa.whisperLive.resources` / `.gpu` / `.nodeSelector` | 3Gi/6Gi, `false`, `{}` | speech-to-text sizing and placement |
 | `vexa.botManager.maxConcurrentBots` | `15` | simultaneous meetings |
 | `redis.enabled` | `true` | in-cluster Redis Stack (RediSearch + RedisJSON — required by the RCA agent's checkpointer) |
