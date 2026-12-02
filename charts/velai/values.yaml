@@ -99,12 +99,13 @@ orchestrator:
   # Alert ingest queue: "inproc" (default, in memory) or "redis" (durable Redis Streams,
   # at-least-once — what production uses in dev's chart; needs Redis).
   queueBackend: "inproc"
-  # CPU-based HPA (templates/hpa.yaml). OFF: the Admin Console switches this agent on/off by scaling
-  # 0/1, and an HPA takes over the replica count. Needs redis.enabled (shared correlation store).
+  # CPU-based HPA (templates/hpa.yaml): 1 replica, up to 2 under CPU load. The Admin Console's
+  # "on" (scale to 1) is the HPA's floor; its "off" (scale to 0) pauses the HPA. Needs Redis
+  # (shared correlation store): set enabled=false if redis.enabled=false and no redis.url.
   autoscaling:
-    enabled: false
-    minReplicas: 2
-    maxReplicas: 10
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 2
     targetCPUUtilizationPercentage: 70
 
 oncall:
@@ -219,11 +220,12 @@ conversation:
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "500m", memory: "512Mi" }
-  # CPU-based HPA (templates/hpa.yaml); `replicas` above is ignored while it is on.
+  # CPU-based HPA (templates/hpa.yaml): 1 replica, up to 2 under CPU load; `replicas` above is
+  # ignored while it is on.
   autoscaling:
-    enabled: false
-    minReplicas: 2
-    maxReplicas: 6
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 2
     targetCPUUtilizationPercentage: 70
 
 # RCA agent: root-cause analysis over alerts, using the MCP servers below as its tools. Uses the

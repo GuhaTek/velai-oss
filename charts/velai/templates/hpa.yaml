@@ -1,8 +1,8 @@
 {{- /*
 HorizontalPodAutoscalers for the agents that can run more than one replica: orchestrator and
-conversation (<agent>.autoscaling.enabled, default false).
+conversation (<agent>.autoscaling.enabled, default true: min 1, max 2).
 
-OFF by default because in this chart the Admin Console switches agents on/off by scaling their
+In this chart the Admin Console switches agents on/off by scaling their
 Deployment between 0 and 1. With an HPA the console's "on" becomes minReplicas, and a console "off"
 (replicas 0) pauses the HPA until it is switched on again. While autoscaling is on, the chart does
 not render `replicas:` for that Deployment (the HPA owns it).

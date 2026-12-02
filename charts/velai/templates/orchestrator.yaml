@@ -9,7 +9,7 @@ spec:
   {{- /* Unset = the Admin Console owns on/off (scales 0/1); a number pins it from Helm. */}}
   {{- $orchHpa := (.Values.orchestrator.autoscaling | default dict).enabled }}
   {{- if and $orchHpa (not (or .Values.redis.enabled .Values.redis.url)) }}
-  {{- fail "orchestrator.autoscaling.enabled=true needs Redis (redis.enabled=true or redis.url): more than one orchestrator replica shares its alert correlation state through Redis." }}
+  {{- fail "orchestrator.autoscaling.enabled=true needs Redis (redis.enabled=true or redis.url): more than one orchestrator replica shares its alert correlation state through Redis. Set orchestrator.autoscaling.enabled=false to run a single replica without Redis." }}
   {{- end }}
   {{- if and (not $orchHpa) (not (kindIs "invalid" .Values.orchestrator.replicas)) }}
   replicas: {{ .Values.orchestrator.replicas }}
