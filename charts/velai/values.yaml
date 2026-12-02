@@ -147,6 +147,17 @@ rca:
   protected:
     enabled: true
     tmpfsSize: "256Mi"
+  # Daily expiry of stored investigations/postmortems in Qdrant (templates/rca-memory-retention.yaml).
+  # They carry transcript excerpts; without this they are kept forever. Points older than `days`
+  # (by their stored_at) are deleted; points without stored_at are kept unless purgeUndated=true.
+  # Needs an rca-agent image with the retention module (VelAI 2026-09 or later).
+  memoryRetention:
+    enabled: true
+    days: 90
+    schedule: "30 3 * * *"
+    suspend: false
+    dryRun: false          # true = count what would be deleted, delete nothing (try this first)
+    purgeUndated: false
   # Same size as the internal dev deployment, which runs the agent's in-process model; the
   # previous 512Mi / 2Gi risks an OOMKill under load. Needs a node with 3Gi free.
   resources:

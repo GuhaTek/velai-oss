@@ -332,7 +332,7 @@ spec:
 {{- end }}
 {{- if or (.Values.rca | default dict).enabled (.Values.remediation | default dict).enabled }}
 ---
-# ── Qdrant + embedding service <- RCA agent, remediation, ingest job ────────────
+# ── Qdrant + embedding service <- RCA agent, remediation, ingest + retention jobs ─
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -352,7 +352,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/component
                 operator: In
-                values: [rca-agent, remediation, remediation-ingest]
+                values: [rca-agent, remediation, remediation-ingest, rca-memory-retention]
       ports:
         - { protocol: TCP, port: {{ .Values.qdrant.port }} }
         - { protocol: TCP, port: {{ .Values.embedding.port }} }
