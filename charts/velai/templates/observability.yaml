@@ -561,7 +561,9 @@ metadata:
     {{- include "velai.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: ["nodes", "nodes/stats", "nodes/proxy", "pods"]
+    # kubeletstats (metric_groups node/pod/container, no extra metadata) reads only the kubelet's
+    # /stats/summary. No nodes/proxy (kubelet API access incl. exec on every node) and no pods.
+    resources: ["nodes", "nodes/stats"]
     verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -594,7 +596,9 @@ data:
       kubeletstats:
         collection_interval: 30s
         auth_type: serviceAccount
-        endpoint: "https://${env:K8S_NODE_NAME}:10250"
+        # The node's IP, not its name: node names don't resolve from pods on every distribution
+        # (RKE2, on-prem, some OKE setups).
+        endpoint: "https://${env:K8S_NODE_IP}:10250"
         insecure_skip_verify: true
         metric_groups: [node, pod, container]
     processors:
@@ -636,6 +640,8 @@ spec:
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
       securityContext:
         runAsNonRoot: true     # the contrib collector image runs as uid 10001
+      nodeSelector:
+        kubernetes.io/os: linux   # Linux images; keeps it off Windows node pools
       tolerations:
         - operator: Exists     # every node, tainted ones included
       containers:
@@ -650,6 +656,10 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+            - name: K8S_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
           ports:
             - { containerPort: 13133, name: health }
           readinessProbe:
@@ -738,6 +748,8 @@ spec:
     spec:
       automountServiceAccountToken: false
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      nodeSelector:
+        kubernetes.io/os: linux   # Linux images + /var/log/pods; keeps it off Windows node pools
       tolerations:
         - operator: Exists     # pods on tainted nodes log too
       containers:
