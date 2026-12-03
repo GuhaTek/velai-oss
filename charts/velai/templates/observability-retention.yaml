@@ -10,17 +10,23 @@ of customer content available at that boundary only ever grew. Prometheus has ha
 retention since it was introduced; this closes the equivalent gap for traces.
 
 HOW
-An Index State Management policy, applied once per install/upgrade by a Helm hook. The policy
+An Index State Management policy, applied by a Job (a plain Job, not a Helm hook). The policy
 carries an ism_template, which is what makes it self-maintaining: OpenSearch attaches it to any
 NEW index matching the patterns, so tomorrow's daily index is covered without anything running
-again. The hook additionally attaches the policy to indices that ALREADY exist, because
+again. The Job additionally attaches the policy to indices that ALREADY exist, because
 ism_template alone does nothing for them -- without that second step retention would silently
 begin only from the day it was installed while the existing backlog stayed forever.
 
-ON FAILURE
-The job retries while OpenSearch finishes starting, then fails loudly rather than exiting 0.
+ON FAILURE / TIMING
+Not a Helm hook on purpose: on a fresh cluster OpenSearch can take longer than Helm's hook timeout
+(PVC, a large image pulled twice, a node scale-up), and a hook that outlives it marks the whole
+release FAILED and blocks every later upgrade while OpenSearch is down. The Job runs beside the
+release instead; its name carries a hash of the policy settings and chart version, so a changed
+policy (or a new chart) creates a new Job and an unchanged one is left alone. It retries while
+OpenSearch finishes starting, then fails loudly (Job status Failed, kept for a day) rather than
+exiting 0.
 A retention control that quietly did not apply is the worst of both worlds: the data is still
-accumulating and a status table somewhere says it is not. A visible hook failure is recoverable;
+accumulating and a status table somewhere says it is not. A visible Job failure is recoverable;
 a silent one is what gets discovered during a data-subject request.
 */ -}}
 {{- if and (include "velai.obsOn" .) .Values.observability.opensearch.retention.enabled }}
@@ -37,11 +43,6 @@ metadata:
   name: {{ $name }}
   labels:
     {{- include "velai.labels" . | nindent 4 }}
-  annotations:
-    helm.sh/hook: post-install,post-upgrade
-    # -5 so the ConfigMap exists before the Job that mounts it.
-    helm.sh/hook-weight: "-5"
-    helm.sh/hook-delete-policy: before-hook-creation
 data:
   policy.json: |
     {
@@ -81,7 +82,7 @@ data:
     CURL="$CURL -H \"Authorization: Basic $OPENSEARCH_BASIC_AUTH\""
     {{- end }}
 
-    # 1. Wait for the cluster. A post-install hook can start before OpenSearch is serving.
+    # 1. Wait for the cluster. The Job can start before OpenSearch is serving.
     echo "waiting for $BASE ..."
     ready=0
     for i in $(seq 1 {{ $ret.waitAttempts }}); do
@@ -127,16 +128,14 @@ data:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ $name }}
+  # Jobs are immutable: a new name whenever what it applies changes (see ON FAILURE / TIMING).
+  name: {{ $name }}-{{ printf "%v-%s" $ret .Chart.Version | sha256sum | trunc 8 }}
   labels:
     {{- include "velai.labels" . | nindent 4 }}
     app.kubernetes.io/component: observability-retention
-  annotations:
-    helm.sh/hook: post-install,post-upgrade
-    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   backoffLimit: {{ $ret.backoffLimit }}
-  ttlSecondsAfterFinished: 600
+  ttlSecondsAfterFinished: 86400   # keep a failed run visible for a day
   template:
     metadata:
       labels:

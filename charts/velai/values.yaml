@@ -704,7 +704,7 @@ observability:
       existingSecret: ""
       nodeDn: ""     # default CN=<fullname>-observability-opensearch
       adminDn: ""    # default CN=velai-opensearch-admin
-    # Index retention (an ISM policy applied by a post-install/upgrade hook Job). Traces carry
+    # Index retention (an ISM policy applied by a Job beside the release, not a Helm hook). Traces carry
     # model prompts/completions and logs carry whatever the agents print, so agree `days` with
     # your data-protection requirements.
     retention:
@@ -720,7 +720,7 @@ observability:
       policyId: "velai-observability-retention"
       priority: 100
       image: "curlimages/curl:8.11.1"
-      waitAttempts: 30      # the hook waits up to 30 x 10s for OpenSearch to start
+      waitAttempts: 60      # the Job waits up to 60 x 10s for OpenSearch to start (per attempt)
       waitSeconds: 10
       backoffLimit: 2
     # Privileged initContainer setting vm.max_map_count. Not needed for this single-node store
