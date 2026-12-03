@@ -2,7 +2,22 @@
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* Guard for `helm upgrade --reuse-values` across chart versions: Helm then uses the OLD release's
+     values instead of this chart's defaults, so whole sections added in 0.5.0 are missing and the
+     templates would die on a raw nil pointer. Called from velai.fullname, which every template
+     includes first, so this message is what the user sees. */}}
+{{- define "velai.valuesGuard" -}}
+{{- $missing := list -}}
+{{- range $k := list "observability" "vexa" "security" "networkPolicy" "egressProxy" "podDisruptionBudget" "resourceGovernance" "gitops" "agentKeys" }}
+{{- if not (kindIs "map" (index $.Values $k)) }}{{- $missing = append $missing $k -}}{{- end }}
+{{- end }}
+{{- if $missing }}
+{{- fail (printf "values for %s are missing: this looks like `helm upgrade --reuse-values` from an older chart version, which reuses the old values instead of this chart's defaults. Upgrade with --reset-then-reuse-values (Helm 3.14+), or pass your values files with -f." (join ", " $missing)) }}
+{{- end }}
+{{- end -}}
+
 {{- define "velai.fullname" -}}
+{{- include "velai.valuesGuard" . -}}
 {{- if .Values.fullnameOverride -}}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- else -}}

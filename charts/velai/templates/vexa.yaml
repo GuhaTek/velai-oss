@@ -10,7 +10,7 @@ true; deployed only with the on-call agent).
 The bot pods are created at runtime by bot-manager (label app.kubernetes.io/name: vexa-bot), not
 by this chart. Without this stack on-call uses its text-only `memory` transcription.
 */ -}}
-{{- if and .Values.oncall.enabled .Values.vexa.enabled }}
+{{- if and .Values.oncall.enabled (.Values.vexa | default dict).enabled }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $v := .Values.vexa -}}
 {{- $botImage := include "velai.vexaImage" (dict "root" $ "image" $v.botManager.botImage) -}}
