@@ -307,7 +307,8 @@ Needs `externalSecrets.enabled` (the values reach the orchestrator, on-call, RCA
 through ESO; only those four values, never the rest of the console's configuration: where the backend
 keeps the console's settings as one entry, ESO reads it in memory and writes only those keys — this
 uses ESO output templates, so a cluster-provided ESO must be 0.9 or newer). You can point it
-at the in-chart OpenSearch (`https://velai-observability-opensearch:9200`, user `admin`, password from
+at the in-chart OpenSearch (`https://velai-observability-opensearch.<namespace>.svc:9200`: the full name, so agents in
+instance namespaces resolve it too; user `admin`, password from
 the `velai-observability` Secret) or your own. The in-chart OpenSearch uses a self-signed certificate:
 set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can read the events.
 

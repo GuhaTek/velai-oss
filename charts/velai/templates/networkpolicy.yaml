@@ -471,7 +471,28 @@ spec:
               - key: app.kubernetes.io/component
                 operator: In
                 values: [otel-collector, observability-dashboards, observability-jaeger, observability-retention,
-                         orchestrator, oncall, rca-agent, conversation, admin-console]
+                         orchestrator, oncall, rca-agent, conversation, admin-console, mcp-opensearch]
+      ports:
+        - { protocol: TCP, port: 9200 }
+    # The same agents + the OpenSearch MCP server in agent-instance releases (other namespaces), when
+    # Incident Flow or mcp-opensearch points at this OpenSearch
+    # (https://<fullname>-observability-opensearch.<namespace>.svc:9200). Namespaces narrowed by
+    # observability.collectorClientNamespaces when set.
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [orchestrator, oncall, rca-agent, conversation, mcp-opensearch]
+        {{- with (.Values.observability.collectorClientNamespaces | default list) }}
+          namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: {{- toYaml . | nindent 18 }}
+        {{- else }}
+          namespaceSelector: {}
+        {{- end }}
       ports:
         - { protocol: TCP, port: 9200 }
 ---
@@ -537,7 +558,7 @@ spec:
         - { protocol: TCP, port: {{ .Values.rca.port }} }
 {{- end }}
 ---
-# ── Prometheus <- Grafana + admin console ───────────────────────────────────────
+# ── Prometheus <- Grafana, admin console, the Prometheus MCP server ─────────────────
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -555,7 +576,24 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/component
                 operator: In
-                values: [observability-grafana, admin-console]
+                values: [observability-grafana, admin-console, mcp-prometheus]
+      ports:
+        - { protocol: TCP, port: 9090 }
+    # The Prometheus MCP server in agent-instance releases (other namespaces), when it is pointed at
+    # this Prometheus (http://<fullname>-observability-prometheus.<namespace>.svc:9090).
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: mcp-prometheus
+        {{- with (.Values.observability.collectorClientNamespaces | default list) }}
+          namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: {{- toYaml . | nindent 18 }}
+        {{- else }}
+          namespaceSelector: {}
+        {{- end }}
       ports:
         - { protocol: TCP, port: 9090 }
 ---
