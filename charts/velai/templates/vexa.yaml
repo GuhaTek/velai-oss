@@ -31,16 +31,18 @@ kind: Role
 metadata:
   name: {{ $fn }}-vexa-bot-manager
   labels: {{- include "velai.labels" . | nindent 4 }}
+# Exactly the calls vexa_bot_manager/jobs.py makes: Jobs create / read / list / delete, and the
+# per-meeting Secret create / patch (ownerReference to its Job) / delete. No `get` / `list` on
+# Secrets (it never reads one back), no pods or logs. Kubernetes can't scope create/patch/delete
+# to names that don't exist yet, so patch/delete still apply namespace-wide: the remaining hardening
+# (owner reference set at create time, or bot Jobs in their own namespace) is a bot-manager change.
 rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
-    verbs: ["create", "get", "list", "watch", "delete"]
-  - apiGroups: [""]
-    resources: ["pods", "pods/log"]
-    verbs: ["get", "list", "watch"]
+    verbs: ["create", "get", "list", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["create", "get", "patch", "delete"]
+    verbs: ["create", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

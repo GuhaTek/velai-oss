@@ -213,7 +213,7 @@ whisperlive and feeds the transcript into the incident summaries.
 
 | Pod | What |
 |---|---|
-| `velai-vexa-bot-manager` | starts one bot Job per live meeting (Role: Jobs, their Pods, per-Job Secrets) |
+| `velai-vexa-bot-manager` | starts one bot Job per live meeting (Role: Jobs create/get/list/delete; Secrets create/patch/delete, namespace-wide because the names are created at run time) |
 | `velai-whisperlive` | speech-to-text; CPU by default (`vexa.whisperLive.gpu=true` for a GPU) |
 | `velai-transcription-collector` | stores transcript segments in Redis for on-call |
 | `velai-vexa-bot-prewarm` | one idle pod per node keeping the bot image cached (refreshed nightly) |
