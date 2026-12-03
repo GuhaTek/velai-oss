@@ -266,7 +266,7 @@ In OpenSearch Dashboards create the index pattern `ss4o_logs-*` and use **Discov
 Only log lines written after `otel-logs` starts are shipped.
 
 To publish the UIs, set `observability.ingress` (TLS required; put an authenticating proxy in
-front — Prometheus and OpenSearch Dashboards have no login of their own here). For a lighter
+front — Prometheus has no login of its own; Dashboards asks for an OpenSearch user). For a lighter
 install without any of this, set `observability.enabled=false`.
 
 ## What each agent needs (handled by the chart)
@@ -333,7 +333,8 @@ plus three per-node DaemonSets (log and metrics agents, meeting-bot image cache:
 0.3 GiB per node). 0.4.4 requested about 0.4 vCPU / 0.9 GiB. Most of the difference is the
 observability stack (OpenSearch, Dashboards, Prometheus, Grafana, collector: ~0.6 vCPU / 2.4 GiB)
 and the meeting bot (bot manager, whisperlive, collector: ~0.45 vCPU / 3.5 GiB; each live meeting
-adds a bot pod of 0.25 vCPU / 1 GiB). RCA adds ~0.35 vCPU / 3.25 GiB (rca-agent 3Gi/4Gi + Qdrant).
+adds a bot pod of 0.25 vCPU / 1 GiB; every on-call **instance** added from the console runs its own
+meeting-bot stack, so add ~0.45 vCPU / 3.5 GiB per on-call instance). RCA adds ~0.35 vCPU / 3.25 GiB (rca-agent 3Gi/4Gi + Qdrant).
 Volumes: PostgreSQL 5 GiB, OpenSearch 20 GiB, Prometheus 4 GiB, Grafana 4 GiB, and with RCA Qdrant
 10 GiB + 2 GiB snapshots. Plan for at least 8 vCPU / 32 GiB allocatable for the full product.
 
@@ -347,6 +348,21 @@ is **not** byte-identical to 0.4.4:
   queue without Redis, `replicas` pinned while the HPA is on, `egress.restrict` without
   NetworkPolicies, Dashboards ingress without the security plugin.
 - Orchestrator and conversation have an HPA (1–2 replicas) by default.
+
+## What Save & Apply does not refresh
+
+The console's **Save & Apply** force-syncs and restarts the agent you are editing (and, for RCA, its
+MCP servers). It does **not** refresh:
+- **Incident Flow / durable-database settings** (Admin Configuration → OpenSearch, Durable state
+  database): they sync on `externalSecrets.refreshInterval` (default 1h). To apply them now:
+  ```bash
+  kubectl -n velai annotate externalsecret velai-events-opensearch velai-console-db \
+    force-sync=$(date +%s) --overwrite        # on aws also: velai-events-opensearch-secret
+  kubectl -n velai rollout restart deploy/velai-admin-console deploy/velai-orchestrator deploy/velai-oncall
+  ```
+  (and Save & Apply each RCA / conversation agent, so they pick up the Incident Flow values).
+- **Meeting transcription settings** for whisperlive (TRANSCRIBE_*, saved on the On-call page): after
+  Save & Apply on On-call, also run `kubectl -n velai rollout restart deploy/velai-whisperlive`.
 
 ## GitOps (ArgoCD, Flux, `helm template`)
 

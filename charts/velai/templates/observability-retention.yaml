@@ -6,8 +6,8 @@ The OTel collector exports every agent span here, and the agents' instrumentatio
 model prompt and completion on those spans. That makes this index the one place holding a
 near-complete secondary copy of everything the platform has reasoned over -- transcript
 excerpts, log lines, incident context -- and until now it had no expiry at all, so the volume
-of customer content available at that boundary only ever grew. Prometheus has had a 7-day
-retention since it was introduced; this closes the equivalent gap for traces.
+of customer content available at that boundary only ever grew. Prometheus has its own time-based
+retention; this closes the equivalent gap for traces.
 
 HOW
 An Index State Management policy, applied by a Job (a plain Job, not a Helm hook). The policy

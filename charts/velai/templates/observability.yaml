@@ -240,6 +240,11 @@ spec:
           secret:
             secretName: {{ ($obs.opensearch.tls | default dict).existingSecret | default (printf "%s-observability-tls" $fn) }}
             defaultMode: 0440
+            # Only what the node needs: not admin.pem / admin-key.pem (the superadmin client cert).
+            items:
+              - { key: root-ca.pem, path: root-ca.pem }
+              - { key: node.pem, path: node.pem }
+              - { key: node-key.pem, path: node-key.pem }
         - name: security-config
           emptyDir: {}
       {{- end }}
@@ -294,7 +299,7 @@ data:
     # ${VAR} is interpolated from the process environment, so the password comes from the
     # secretKeyRef on the Deployment and never sits in this ConfigMap.
     opensearch.password: "${OPENSEARCH_PASSWORD}"
-    opensearch.requestHeadersWhitelist: ["securitytenant", "Authorization"]
+    opensearch.requestHeadersAllowlist: ["securitytenant", "Authorization"]
     {{- else }}
     opensearch_security.enabled: false
     {{- end }}
@@ -424,7 +429,7 @@ data:
           endpoint: "{{ $osUrl }}"
           {{- if $osSecure }}
           tls:
-            # Self-signed server cert from the demo-configuration bootstrap.
+            # Server certificate from the chart's private CA (not verified in-cluster).
             insecure_skip_verify: true
           headers:
             # Pre-encoded "admin:<password>" from the observability Secret, so the credential
@@ -1147,7 +1152,7 @@ spec:
             {{- if $osSecure }}
             - name: ES_TLS_ENABLED
               value: "true"
-            # Self-signed server cert from the demo-configuration bootstrap.
+            # Server certificate from the chart's private CA (not verified in-cluster).
             - name: ES_TLS_SKIP_HOST_VERIFY
               value: "true"
             - name: ES_USERNAME

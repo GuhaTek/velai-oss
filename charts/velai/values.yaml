@@ -467,7 +467,8 @@ redis:
   # refuses new writes rather than evicting queue entries / checkpoints or being OOM-killed.
   maxmemory: ""
   maxmemoryPolicy: noeviction
-  existingSecret: ""                # pre-created Secret with key REDIS_PASSWORD; empty = generated
+  existingSecret: ""                # pre-created Secret with key REDIS_PASSWORD (letters/digits only: it goes
+                                    # into redis:// URLs unescaped); empty = generated
   # Use your own Redis instead (it MUST have the RediSearch + RedisJSON modules, e.g. Redis Stack /
   # Redis Enterprise — most plain managed Redis offerings don't). Include the password in the URL:
   # redis://:<password>@host:6379/0. Set redis.enabled=false with it.
