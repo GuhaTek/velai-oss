@@ -674,11 +674,13 @@ lifecycle:
 {{- end }}
 {{- end -}}
 
-{{/* "true" when this release runs the console, orchestrator or on-call: the only workloads that read
-     the console-saved DATABASE_URL, so the only releases that sync it (<fullname>-console-db).
-     Agent instance releases (console-generated, all three disabled) never get it. */}}
+{{/* "true" when this is the CORE release (it runs the console or the orchestrator): only there do the
+     console, orchestrator and on-call share the console-saved DATABASE_URL (<fullname>-console-db).
+     On-call INSTANCE releases (console-generated: oncall + their own in-chart PostgreSQL, console and
+     orchestrator off) keep their own database and never receive the core DSN; conversation / RCA
+     instances have no database. */}}
 {{- define "velai.consoleDbOn" -}}
-{{- if or .Values.adminConsole.enabled .Values.orchestrator.enabled .Values.oncall.enabled -}}true{{- end -}}
+{{- if or .Values.adminConsole.enabled .Values.orchestrator.enabled -}}true{{- end -}}
 {{- end -}}
 
 {{/* ExternalSecret output template that writes ONLY the listed keys, and only those present in the
@@ -701,7 +703,7 @@ template:
 {{- end -}}
 
 {{- define "velai.consoleDatabaseEnv" -}}
-{{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
+{{- if and .Values.externalSecrets.enabled .Values.secretBackend (include "velai.consoleDbOn" .) }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $b := .Values.secretBackend -}}
 - name: DATABASE_URL
