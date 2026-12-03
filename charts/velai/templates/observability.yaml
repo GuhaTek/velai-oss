@@ -71,7 +71,11 @@ data:
     HASH=/usr/share/opensearch/plugins/opensearch-security/tools/hash.sh
     a=$("$HASH" -p "$ADMIN_PASSWORD" 2>/dev/null | tail -n 1)
     k=$("$HASH" -p "$DASHBOARDS_PASSWORD" 2>/dev/null | tail -n 1)
-    case "$a$k" in *'$2'*'$2'*) ;; *) echo "hash.sh produced no bcrypt hash" >&2; exit 1 ;; esac
+    e=$("$HASH" -p "$EVENTS_PASSWORD" 2>/dev/null | tail -n 1)
+    c=$("$HASH" -p "$COLLECTOR_PASSWORD" 2>/dev/null | tail -n 1)
+    for h in "$a" "$k" "$e" "$c"; do
+      case "$h" in '$2'*) ;; *) echo "hash.sh produced no bcrypt hash" >&2; exit 1 ;; esac
+    done
     cat > /security/internal_users.yml <<EOF
     _meta:
       type: "internalusers"
@@ -80,13 +84,44 @@ data:
       hash: "$a"
       reserved: true
       backend_roles: ["admin"]
-      description: "VelAI admin (agents, collector, console, retention job)"
+      description: "VelAI admin (retention job, people signing in to Dashboards)"
     kibanaserver:
       hash: "$k"
       reserved: true
       description: "OpenSearch Dashboards server user"
+    velai-events:
+      hash: "$e"
+      reserved: true
+      description: "Incident Flow: agents write and the console reads the events index only"
+    velai-collector:
+      hash: "$c"
+      reserved: true
+      description: "OTel collector: writes traces and logs (ss4o_*) only"
     EOF
-    echo "internal_users.yml written: admin, kibanaserver"
+    # Least-privilege roles for the two service users (appended to the image's defaults).
+    cat >> /security/roles.yml <<EOF
+    velai_events:
+      reserved: true
+      cluster_permissions: ["cluster_monitor"]
+      index_permissions:
+        - index_patterns: ["{{ $obs.opensearch.eventsIndexPattern | default "velai-incident-events*" }}"]
+          allowed_actions: ["crud", "create_index", "indices:admin/mapping/put", "indices_monitor"]
+    velai_collector:
+      reserved: true
+      cluster_permissions: ["cluster_monitor", "cluster_composite_ops", "indices:admin/template/*", "indices:admin/index_template/*", "indices:admin/data_stream/*"]
+      index_permissions:
+        - index_patterns: ["ss4o_*"]
+          allowed_actions: ["crud", "create_index", "indices:admin/mapping/put", "indices:admin/data_stream/*", "indices_monitor"]
+    EOF
+    cat >> /security/roles_mapping.yml <<EOF
+    velai_events:
+      reserved: true
+      users: ["velai-events"]
+    velai_collector:
+      reserved: true
+      users: ["velai-collector"]
+    EOF
+    echo "security config written: users admin, kibanaserver, velai-events, velai-collector"
 ---
 {{- end }}
 # ── OpenSearch (traces + logs store) — StatefulSet + PVC ────────────────────
@@ -140,6 +175,16 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: OPENSEARCH_DASHBOARDS_PASSWORD
+            - name: EVENTS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_EVENTS_PASSWORD
+            - name: COLLECTOR_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: OPENSEARCH_COLLECTOR_PASSWORD
           resources:
             requests: { cpu: "50m", memory: "128Mi" }
             limits:   { cpu: "1", memory: "512Mi" }
@@ -294,7 +339,8 @@ data:
     opensearch.ssl.verificationMode: none
     {{- if $osSecure }}
     opensearch_security.enabled: true
-    # The dedicated server user (not admin); people sign in to Dashboards with their own user.
+    # The dedicated server user (not admin). People sign in to Dashboards as admin (password in the
+    # observability Secret); add personal users through Security in Dashboards.
     opensearch.username: "kibanaserver"
     # ${VAR} is interpolated from the process environment, so the password comes from the
     # secretKeyRef on the Deployment and never sits in this ConfigMap.
@@ -441,7 +487,7 @@ data:
             # Server certificate from the chart's private CA (not verified in-cluster).
             insecure_skip_verify: true
           headers:
-            # Pre-encoded "admin:<password>" from the observability Secret, so the credential
+            # Pre-encoded "velai-collector:<password>" from the observability Secret, so the credential
             # never lands in this ConfigMap.
             Authorization: "Basic ${env:OPENSEARCH_BASIC_AUTH}"
           {{- end }}
@@ -511,12 +557,13 @@ spec:
           args: ["--config=/conf/collector.yaml"]
           {{- if $osSecure }}
           env:
-            # Interpolated into the exporter's Authorization header (see the ConfigMap above).
+            # Interpolated into the exporter's Authorization header (see the ConfigMap above):
+            # the velai-collector user, which may only write ss4o_* indices.
             - name: OPENSEARCH_BASIC_AUTH
               valueFrom:
                 secretKeyRef:
                   name: {{ $secretName }}
-                  key: OPENSEARCH_BASIC_AUTH
+                  key: OPENSEARCH_COLLECTOR_BASIC_AUTH
           {{- end }}
           ports:
             - { containerPort: 4317, name: otlp-grpc }
