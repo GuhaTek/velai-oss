@@ -574,6 +574,10 @@ lifecycle:
 {{- $names = append $names (printf "%s-%s" $fn .) -}}
 {{- end }}
 {{- $names = append $names (printf ".%s" $root.Release.Namespace) -}}
+{{- /* The Kubernetes API by IP (console Save & Apply / status / pull refresh, every agent's licence
+       check): httpx ignores the CIDR entries, so the address itself must be listed. Expanded by the
+       kubelet from the service environment. */ -}}
+{{- $names = append $names "$(KUBERNETES_SERVICE_HOST)" -}}
 {{- with ($root.Values.consoleAccess | default dict).namespace }}{{- $names = append $names (printf ".%s" .) -}}{{- end }}
 {{- $noProxy := join "," (compact (concat (list $root.Values.egressProxy.noProxy) (uniq $names))) -}}
 {{- range list "NO_PROXY" "no_proxy" }}
