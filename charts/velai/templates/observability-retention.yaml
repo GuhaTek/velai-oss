@@ -39,7 +39,31 @@ a silent one is what gets discovered during a data-subject request.
 {{- $name := printf "%s-observability-retention" $fn -}}
 apiVersion: v1
 kind: ConfigMap
+meta{{ include "velai.retentionConfig" . }}
+---
+{{- $spec := include "velai.retentionJobSpec" . }}
+apiVersion: batch/v1
+kind: Job
 metadata:
+  # Jobs are immutable: the name carries a hash of the rendered Job spec and the policy/script it
+  # mounts, so ANY change (retention values, image, tolerations, Secret name, ...) creates a new Job
+  # instead of patching an existing one (see ON FAILURE / TIMING).
+  name: {{ $name }}-{{ printf "%s%s" $spec (include "velai.retentionConfig" .) | sha256sum | trunc 8 }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-retention
+{{ $spec }}
+{{- end }}
+
+{{- define "velai.retentionConfig" -}}
+{{- $fn := include "velai.fullname" . -}}
+{{- $obs := .Values.observability -}}
+{{- $ret := $obs.opensearch.retention -}}
+{{- $osHost := printf "%s-observability-opensearch" $fn -}}
+{{- $osSecure := $obs.opensearch.security.enabled -}}
+{{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
+{{- $name := printf "%s-observability-retention" $fn -}}
+data:
   name: {{ $name }}
   labels:
     {{- include "velai.labels" . | nindent 4 }}
@@ -124,15 +148,16 @@ data:
         -H 'Content-Type: application/json' -d '{\"policy_id\":\"'\"$POLICY_ID\"'\"}'" || true
     done
     echo "retention applied: indices matching the configured patterns are deleted after {{ $ret.days }}d"
----
-apiVersion: batch/v1
-kind: Job
-metadata:
-  # Jobs are immutable: a new name whenever what it applies changes (see ON FAILURE / TIMING).
-  name: {{ $name }}-{{ printf "%v-%s" $ret .Chart.Version | sha256sum | trunc 8 }}
-  labels:
-    {{- include "velai.labels" . | nindent 4 }}
-    app.kubernetes.io/component: observability-retention
+{{- end -}}
+
+{{- define "velai.retentionJobSpec" -}}
+{{- $fn := include "velai.fullname" . -}}
+{{- $obs := .Values.observability -}}
+{{- $ret := $obs.opensearch.retention -}}
+{{- $osHost := printf "%s-observability-opensearch" $fn -}}
+{{- $osSecure := $obs.opensearch.security.enabled -}}
+{{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
+{{- $name := printf "%s-observability-retention" $fn -}}
 spec:
   backoffLimit: {{ $ret.backoffLimit }}
   ttlSecondsAfterFinished: 86400   # keep a failed run visible for a day
@@ -175,4 +200,4 @@ spec:
         - name: policy
           configMap:
             name: {{ $name }}
-{{- end }}
+{{- end -}}
