@@ -33,7 +33,7 @@ Each backend names the entries differently (see the console's secret_backends.py
 {{- $base := printf "%s/_config" ($es.prefix | trimAll "/") -}}
 {{- $dbOn := include "velai.consoleDbOn" . -}}
 {{- if eq $b "aws" }}
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "velai.esApiVersion" $ }}
 kind: ExternalSecret
 metadata:
   name: {{ $fn }}-events-opensearch
@@ -58,7 +58,7 @@ spec:
             target: "$1"
 ---
 # OPENSEARCH_PASSWORD only, out of the Secrets Manager JSON secret <prefix>/_config.
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "velai.esApiVersion" $ }}
 kind: ExternalSecret
 metadata:
   name: {{ $fn }}-events-opensearch-secret
@@ -78,7 +78,7 @@ spec:
 {{- if $dbOn }}
 ---
 # DATABASE_URL only, out of the Secrets Manager JSON secret <prefix>/_config.
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "velai.esApiVersion" $ }}
 kind: ExternalSecret
 metadata:
   name: {{ $fn }}-console-db
@@ -98,7 +98,7 @@ spec:
 {{- end }}
 {{- else if eq $b "vault" }}
 # The four OPENSEARCH_* fields only, out of the Vault KV entry <prefix>/_config.
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "velai.esApiVersion" $ }}
 kind: ExternalSecret
 metadata:
   name: {{ $fn }}-events-opensearch
@@ -118,7 +118,7 @@ spec:
 {{- if $dbOn }}
 ---
 # DATABASE_URL only, out of the Vault KV entry <prefix>/_config.
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "velai.esApiVersion" $ }}
 kind: ExternalSecret
 metadata:
   name: {{ $fn }}-console-db
@@ -142,7 +142,7 @@ spec:
 {{- $flat := ternary (printf "%s--config-" ($es.prefix | trimAll "/" | replace "/" "-" | replace "_" "-")) (printf "%s-_config-" ($es.prefix | trimAll "/" | replace "/" "-")) $az }}
 # Only the secrets named {{ $flat }}OPENSEARCH*; the prefix is stripped (and on Azure the dashes
 # turned back into underscores).
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "velai.esApiVersion" $ }}
 kind: ExternalSecret
 metadata:
   name: {{ $fn }}-events-opensearch
@@ -172,7 +172,7 @@ spec:
 {{- if $dbOn }}
 ---
 # Only the secret named {{ $flat }}{{ ternary "DATABASE-URL" "DATABASE_URL" $az }}.
-apiVersion: external-secrets.io/v1beta1
+apiVersion: {{ include "velai.esApiVersion" $ }}
 kind: ExternalSecret
 metadata:
   name: {{ $fn }}-console-db

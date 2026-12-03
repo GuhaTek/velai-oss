@@ -691,6 +691,28 @@ lifecycle:
 {{- end }}
 {{- end -}}
 
+{{/* External Secrets API version: externalSecrets.apiVersion, else external-secrets.io/v1 when the
+     cluster serves it (a cluster-provided ESO >= 0.17 no longer serves v1beta1), else v1beta1 (the
+     bundled ESO 0.9.20, and `helm template` without cluster access). */}}
+{{- define "velai.esApiVersion" -}}
+{{- if .Values.externalSecrets.apiVersion -}}{{- .Values.externalSecrets.apiVersion -}}
+{{- else if .Capabilities.APIVersions.Has "external-secrets.io/v1/ExternalSecret" -}}external-secrets.io/v1
+{{- else -}}external-secrets.io/v1beta1{{- end -}}
+{{- end -}}
+
+{{/* Which namespaces may use the chart-created ClusterSecretStores: this release's namespace and the
+     console's agent-instance namespaces (velai-{oncall,conversation,rca,remediation}-<name>), or
+     externalSecrets.storeNamespaceRegexes. Without it, any namespace that can create an
+     ExternalSecret could read every VelAI setting through the store. */}}
+{{- define "velai.storeConditions" -}}
+{{- $re := .Values.externalSecrets.storeNamespaceRegexes | default (list (printf "^%s$" (regexQuoteMeta .Release.Namespace)) "^velai-(oncall|conversation|rca|remediation)-.+$") -}}
+conditions:
+  - namespaceRegexes:
+      {{- range $re }}
+      - {{ . | quote }}
+      {{- end }}
+{{- end -}}
+
 {{/* "true" when this is the CORE release (it runs the console or the orchestrator): only there do the
      console, orchestrator and on-call share the console-saved DATABASE_URL (<fullname>-console-db).
      On-call INSTANCE releases (console-generated: oncall + their own in-chart PostgreSQL, console and

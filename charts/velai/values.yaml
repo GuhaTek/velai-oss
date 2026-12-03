@@ -443,6 +443,12 @@ externalSecrets:
   # azure/gcp/oci/vault: create the cluster-wide ClusterSecretStore (velai-<backend>). Set false on
   # a second release in the same cluster (an agent instance) so it uses the one the first created.
   createStores: true
+  # Namespaces allowed to use the chart-created ClusterSecretStores (regexes). [] = this release's
+  # namespace + the console's instance namespaces velai-{oncall,conversation,rca,remediation}-<name>.
+  storeNamespaceRegexes: []
+  # ExternalSecret / ClusterSecretStore API: "" = external-secrets.io/v1 when the cluster serves it
+  # (ESO >= 0.17), else v1beta1 (bundled ESO 0.9.20). Set it explicitly for GitOps renders.
+  apiVersion: ""
 
 # Bundled External Secrets Operator (subchart). Set false if your cluster already
 # runs ESO — the chart's SecretStore/ExternalSecret templates still apply.

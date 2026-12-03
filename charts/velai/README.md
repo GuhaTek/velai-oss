@@ -306,7 +306,9 @@ console open **Admin Configuration → OpenSearch**, enter URL, user, password a
 Needs `externalSecrets.enabled` (the values reach the orchestrator, on-call, RCA and conversation agents
 through ESO; only those four values, never the rest of the console's configuration: where the backend
 keeps the console's settings as one entry, ESO reads it in memory and writes only those keys — this
-uses ESO output templates, so a cluster-provided ESO must be 0.9 or newer). You can point it
+uses ESO output templates, so a cluster-provided ESO must be 0.9 or newer; on ESO 0.17+, which serves only
+`external-secrets.io/v1`, the chart switches to v1 automatically — set `externalSecrets.apiVersion` for
+GitOps renders). You can point it
 at the in-chart OpenSearch (`https://velai-observability-opensearch.<namespace>.svc:9200`: the full name, so agents in
 instance namespaces resolve it too; user `admin`, password from
 the `velai-observability` Secret) or your own. The in-chart OpenSearch uses a self-signed certificate:
@@ -452,7 +454,7 @@ Full list: [`values.yaml`](values.yaml).
 - **Overriding an image tag** — the image is composed as `image.registry` + `<component>.image`, so override the component key, e.g. `--set adminConsole.image=velai-shared/admin-console:<version>` (also `orchestrator.image`, `oncall.image`). There is **no** `images.adminConsole` value — setting it is silently ignored and the old tag stays.
 - **Changing a ServiceAccount's IRSA role ARN** (`serviceAccount.annotations.eks.amazonaws.com/role-arn`, or the same under `external-secrets.serviceAccount.annotations`) does **not** restart the pods. IRSA injects `AWS_ROLE_ARN` at pod admission, so a running pod keeps the old value — `kubectl -n <ns> rollout restart deploy/<name>` after the change. Symptom of a stale/placeholder ARN: `botocore ParamValidationError: Invalid length for parameter RoleArn` in the pod logs, and AWS-backed pages (Admin Configuration, Add-an-Agent) failing.
 - **`helm upgrade --reuse-values`** carries the previous release's values but can drop keys across chart-version changes (e.g. `externalSecrets.paramsStore`/`secretsStore` rendering as `null`). For anything non-trivial, keep your overrides in a values file and pass `-f my-values.yaml` instead.
-- **AWS secret backend** — the chart creates the ClusterSecretStores for azure/gcp/oci/vault, but **not** for AWS: create `aws-parameter-store` + `aws-secrets-manager` ClusterSecretStores yourself (pointed at the ESO controller's IRSA SA), and the console + ESO SAs need read/write on `ssm:/velai/*` and `secretsmanager:velai/*`.
+- **AWS secret backend** — the chart creates the ClusterSecretStores for azure/gcp/oci/vault, but **not** for AWS: create `aws-parameter-store` + `aws-secrets-manager` ClusterSecretStores yourself (pointed at the ESO controller's IRSA SA), and the console + ESO SAs need read/write on `ssm:/velai/*` and `secretsmanager:velai/*`. Give those stores the same `spec.conditions[].namespaceRegexes` the chart sets on its own stores (`^velai$`, `^velai-(oncall|conversation|rca|remediation)-.+$`), so other namespaces can't read VelAI settings through them.
 
 - **A pod fails after upgrading to 0.5.0 with a permission / read-only filesystem error** — the workloads are hardened by default (`security.hardened`). Set `security.readOnlyRootFilesystem=false` first; if it still fails, `security.hardened=false` restores the 0.4.x pod settings. Please report which pod and error.
 
