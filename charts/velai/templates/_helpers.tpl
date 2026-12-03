@@ -631,22 +631,20 @@ lifecycle:
 {{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $b := .Values.secretBackend -}}
-{{- $az := eq $b "azure" -}}
 {{- $pwSecret := ternary (printf "%s-events-opensearch-secret" $fn) (printf "%s-events-opensearch" $fn) (eq $b "aws") -}}
 {{- range $env := list "OPENSEARCH_URL" "OPENSEARCH_USER" "OPENSEARCH_EVENTS_INDEX" }}
-{{- $key := ternary ($env | replace "_" "-") $env $az }}
 - name: {{ $env }}
   valueFrom:
     secretKeyRef:
       name: {{ $fn }}-events-opensearch
-      key: {{ $key }}
+      key: {{ $env }}
       optional: true
 {{- end }}
 - name: OPENSEARCH_PASSWORD
   valueFrom:
     secretKeyRef:
       name: {{ $pwSecret }}
-      key: {{ ternary "OPENSEARCH-PASSWORD" "OPENSEARCH_PASSWORD" $az }}
+      key: OPENSEARCH_PASSWORD
       optional: true
 {{- end }}
 {{- end -}}
@@ -661,7 +659,7 @@ lifecycle:
      third-party-derived image and must not receive on-call's Slack, LLM, Jira, ... credentials.
      These are exactly the keys it reads (vexa/whisperlive/src). On aws the console stores secret
      fields (*_API_KEY) in Secrets Manager (-secrets) and the rest in SSM (-params); other backends
-     keep everything in -secrets, Azure with dashes in the key names. All optional. Call with $. */}}
+     keep everything in -secrets (Azure dashes are rewritten to underscores by the ExternalSecret). All optional. Call with $. */}}
 {{- define "velai.whisperliveConfigEnv" -}}
 {{- if .Values.externalSecrets.enabled }}
 {{- $fn := include "velai.fullname" . -}}
@@ -672,7 +670,7 @@ lifecycle:
   valueFrom:
     secretKeyRef:
       name: {{ $fn }}-oncall-{{ ternary "params" "secrets" (and (eq $b "aws") (not $secretField)) }}
-      key: {{ ternary ($key | replace "_" "-") $key (eq $b "azure") }}
+      key: {{ $key }}
       optional: true
 {{- end }}
 {{- end }}
@@ -714,7 +712,7 @@ template:
   valueFrom:
     secretKeyRef:
       name: {{ $fn }}-console-db
-      key: {{ ternary "DATABASE-URL" "DATABASE_URL" (eq $b "azure") }}
+      key: DATABASE_URL
       optional: true
 {{- end }}
 {{- end -}}

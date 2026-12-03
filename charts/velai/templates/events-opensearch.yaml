@@ -23,7 +23,8 @@ Each backend names the entries differently (see the console's secret_backends.py
   aws    SSM /<prefix>/_config/OPENSEARCH_*  +  Secrets Manager JSON <prefix>/_config
   vault  KV <prefix>/_config (fields)
   gcp, oci  secrets <prefix>-_config-<KEY>
-  azure  secrets <prefix>--config-<KEY with dashes>  (Key Vault allows only [0-9a-zA-Z-])
+  azure  secrets <prefix>--config-<KEY with dashes>  (Key Vault allows only [0-9a-zA-Z-]; the
+         ExternalSecret rewrites the dashes back to underscores)
 */ -}}
 {{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
 {{- $fn := include "velai.fullname" . -}}
@@ -139,8 +140,8 @@ spec:
 {{- $store := dict "gcp" "velai-gcp" "oci" "velai-oci" "azure" "velai-azure" -}}
 {{- $az := eq $b "azure" -}}
 {{- $flat := ternary (printf "%s--config-" ($es.prefix | trimAll "/" | replace "/" "-" | replace "_" "-")) (printf "%s-_config-" ($es.prefix | trimAll "/" | replace "/" "-")) $az }}
-# Only the secrets named {{ $flat }}OPENSEARCH*; the prefix is stripped (on Azure the key names
-# keep Key Vault's dashes, e.g. OPENSEARCH-URL — velai.eventsOpenSearchEnv maps them).
+# Only the secrets named {{ $flat }}OPENSEARCH*; the prefix is stripped (and on Azure the dashes
+# turned back into underscores).
 apiVersion: external-secrets.io/v1beta1
 kind: ExternalSecret
 metadata:
@@ -162,6 +163,12 @@ spec:
         - regexp:
             source: "{{ $flat }}(.*)"
             target: "$1"
+        {{- if $az }}
+        # Key Vault dashes back to the underscores the workloads read (OPENSEARCH-URL -> OPENSEARCH_URL).
+        - regexp:
+            source: "-"
+            target: "_"
+        {{- end }}
 {{- if $dbOn }}
 ---
 # Only the secret named {{ $flat }}{{ ternary "DATABASE-URL" "DATABASE_URL" $az }}.
@@ -186,6 +193,12 @@ spec:
         - regexp:
             source: "{{ $flat }}(.*)"
             target: "$1"
+        {{- if $az }}
+        # Key Vault dashes back to the underscores the workloads read (OPENSEARCH-URL -> OPENSEARCH_URL).
+        - regexp:
+            source: "-"
+            target: "_"
+        {{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
