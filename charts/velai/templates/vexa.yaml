@@ -163,7 +163,7 @@ spec:
       name: http
 ---
 # ───────────────────────────── whisperlive (speech-to-text) ─────────────────────
-# CPU by default (vexa.whisperLive.gpu=true requests one nvidia.com/gpu). The image bakes the
+# CPU only (the whisperlive image loads the model with device="cpu"; there is no GPU build). The image bakes the
 # Whisper model, so it needs no download at start; it is large (~6GB), so the first start on a
 # node is slow. Use nodeSelector / tolerations / affinity to put it on a node with room.
 apiVersion: apps/v1
@@ -244,11 +244,7 @@ spec:
             requests:
               {{- toYaml $v.whisperLive.resources.requests | nindent 14 }}
             limits:
-              {{- $limits := $v.whisperLive.resources.limits }}
-              {{- if $v.whisperLive.gpu }}
-              {{- $limits = merge (dict "nvidia.com/gpu" 1) $limits }}
-              {{- end }}
-              {{- toYaml $limits | nindent 14 }}
+              {{- toYaml $v.whisperLive.resources.limits | nindent 14 }}
 ---
 apiVersion: v1
 kind: Service

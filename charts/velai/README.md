@@ -214,7 +214,7 @@ whisperlive and feeds the transcript into the incident summaries.
 | Pod | What |
 |---|---|
 | `velai-vexa-bot-manager` | starts one bot Job per live meeting (Role: Jobs create/get/list/delete; Secrets create/patch/delete, namespace-wide because the names are created at run time) |
-| `velai-whisperlive` | speech-to-text; CPU by default (`vexa.whisperLive.gpu=true` for a GPU) |
+| `velai-whisperlive` | speech-to-text, on CPU |
 | `velai-transcription-collector` | stores transcript segments in Redis for on-call |
 | `velai-vexa-bot-prewarm` | one idle pod per node keeping the bot image cached (refreshed nightly) |
 | `vexa-bot-…` (Job) | the bot itself, one per live meeting, created at runtime |
@@ -399,7 +399,7 @@ generated. A `helm install --dry-run` without cluster access also prints this li
 | `postgresql.enabled` | `true` | in-cluster DB; set `externalUrl` to use your own |
 | `vexa.enabled` | `true` | meeting bot + live transcript with the on-call agent (section 6b) |
 | `vexa.*.image` | `velai-shared/<name>` (no tag) | an untagged Vexa image takes the on-call image's tag (`oncall.image`), so pinning on-call pins the meeting bot; add a tag to pin one explicitly |
-| `vexa.whisperLive.resources` / `.gpu` / `.nodeSelector` | 3Gi/6Gi, `false`, `{}` | speech-to-text sizing and placement |
+| `vexa.whisperLive.resources` / `.nodeSelector` | 3Gi/6Gi, `{}` | speech-to-text sizing and placement (CPU only) |
 | `vexa.botManager.maxConcurrentBots` | `15` | simultaneous meetings |
 | `redis.enabled` | `true` | in-cluster Redis Stack (RediSearch + RedisJSON — required by the RCA agent's checkpointer) |
 | `redis.auth` / `redis.existingSecret` | `true` / `""` | Redis password, generated into `<fullname>-redis-auth` and kept across upgrades |

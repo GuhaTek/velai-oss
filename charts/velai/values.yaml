@@ -174,10 +174,9 @@ vexa:
   whisperLive:
     image: "velai-shared/whisperlive"
     replicas: 1
-    gpu: false                # true = request one nvidia.com/gpu (faster); CPU works
     # Must name the model baked into the image (any other is downloaded at start, needing egress).
     model: "large"
-    compute: "int8"           # int8 for CPU (float16 needs a GPU)
+    compute: "int8"           # int8 on CPU (whisperlive runs on CPU only)
     windowSeconds: "5"
     vad: "true"               # skip non-speech audio (prevents invented phrases on silence)
     minWindowSeconds: "0.4"
