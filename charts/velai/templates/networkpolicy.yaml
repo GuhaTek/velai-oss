@@ -204,12 +204,14 @@ spec:
         {{- end }}
 {{- end }}
 {{- $extraNs := $np.extraIngressNamespaces | default list -}}
-{{- with (.Values.consoleAccess | default dict).namespace }}{{- if not (has . $extraNs) }}{{- $extraNs = append $extraNs . -}}{{- end }}{{- end }}
-{{- with $extraNs }}
+{{- $consoleNs := (.Values.consoleAccess | default dict).namespace -}}
+{{- if or $extraNs $consoleNs }}
 ---
-# ── Other namespaces allowed in (networkPolicy.extraIngressNamespaces) ──────────
-# Includes consoleAccess.namespace automatically: the Admin Console that manages this release when
-# it is an agent instance, so the console's health checks and chat reach these agents.
+# ── Other namespaces allowed in ─────────────────────────────────────────────────
+# networkPolicy.extraIngressNamespaces: every pod of those namespaces (your choice). And, when this
+# release is an agent instance, the release that manages it (consoleAccess.namespace) — but only its
+# Admin Console, orchestrator and on-call (health checks, chat, alert routing, RCA callbacks), not
+# every pod there (meeting bots, Grafana, ...).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -225,10 +227,20 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
-        {{- range . }}
+        {{- range $extraNs }}
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+        {{- if and $consoleNs (not (has $consoleNs $extraNs)) }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $consoleNs | quote }}
+          podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [admin-console, orchestrator, oncall]
         {{- end }}
 {{- end }}
 ---
@@ -249,7 +261,10 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: In
-        values: [orchestrator, oncall, admin-console]
+        # rca-agent: its only entry point is the alert webhook (POST /webhook/alertmanager, bearer
+        # RCA_API_KEY). Console-added RCA instances run in their own namespace with no orchestrator,
+        # so the alert source (Alertmanager, ...) must reach it directly.
+        values: [orchestrator, oncall, admin-console{{ if (.Values.rca | default dict).enabled }}, rca-agent{{ end }}]
   policyTypes: [Ingress]
   ingress:
     {{- if or $np.publicIngressCidrs $np.ingressControllerNamespaces }}
@@ -267,9 +282,11 @@ spec:
     # No source restriction set: any source, on these ports only.
     - ports:
     {{- end }}
-        - { protocol: TCP, port: {{ .Values.orchestrator.port }} }
-        - { protocol: TCP, port: {{ .Values.oncall.port }} }
-        - { protocol: TCP, port: {{ .Values.adminConsole.port }} }
+        {{- $pubPorts := list (int .Values.orchestrator.port) (int .Values.oncall.port) (int .Values.adminConsole.port) }}
+        {{- if (.Values.rca | default dict).enabled }}{{ $pubPorts = append $pubPorts (int .Values.rca.port) }}{{ end }}
+        {{- range (uniq $pubPorts) }}
+        - { protocol: TCP, port: {{ . }} }
+        {{- end }}
 ---
 # ── Agent-to-agent HTTP ─────────────────────────────────────────────────────────
 # orchestrator -> on-call / conversation / RCA / remediation; RCA -> orchestrator (post-RCA
