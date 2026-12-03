@@ -40,7 +40,6 @@ spec:
             {{- include "velai.versionEnv" .Values.rca.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
             {{- with (include "velai.otelEnv" (dict "root" . "service" "rca-agent") | trim) }}{{- . | nindent 12 }}{{- end }}
-            {{- with (include "velai.eventsOpenSearchEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.mcpTokenEnv" . | nindent 12 }}
             {{- include "velai.protectEnv" (dict "p" .Values.rca.protected) | nindent 12 }}
@@ -57,6 +56,7 @@ spec:
               value: "http://{{ $fn }}-orchestrator:{{ .Values.orchestrator.port }}/callbacks/rca"
             {{- end }}
           envFrom:
+            {{- with (include "velai.eventsOpenSearchEnvFrom" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.commonEnvFrom" . | nindent 12 }}
             {{- include "velai.agentConfigEnvFrom" (dict "root" . "agent" "rca") | nindent 12 }}
           readinessProbe:

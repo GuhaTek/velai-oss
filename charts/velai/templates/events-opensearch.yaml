@@ -2,7 +2,7 @@
 Values the Admin Console saves in its reserved "_config" settings scope (Admin Configuration):
   * Incident Flow — the OpenSearch the agents write incident-step events to
     (OPENSEARCH_URL / _USER / _EVENTS_INDEX / _PASSWORD), read key by key by the orchestrator,
-    on-call, RCA and conversation agents (velai.eventsOpenSearchEnv), and
+    on-call, RCA and conversation agents (velai.eventsOpenSearchEnvFrom), and
   * Durable state database — the PostgreSQL DSN (DATABASE_URL) the console, orchestrator and
     on-call share; when saved it replaces the in-chart PostgreSQL (velai.consoleDatabaseEnv).
 

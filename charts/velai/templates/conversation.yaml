@@ -41,7 +41,6 @@ spec:
             {{- include "velai.versionEnv" .Values.conversation.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
             {{- with (include "velai.otelEnv" (dict "root" . "service" "conversation") | trim) }}{{- . | nindent 12 }}{{- end }}
-            {{- with (include "velai.eventsOpenSearchEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.mcpTokenEnv" . | nindent 12 }}
             {{- include "velai.protectEnv" (dict "p" .Values.conversation.protected) | nindent 12 }}
@@ -50,6 +49,7 @@ spec:
               value: "http://{{ $fn }}-oncall:{{ .Values.oncall.port }}"
             {{- end }}
           envFrom:
+            {{- with (include "velai.eventsOpenSearchEnvFrom" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.commonEnvFrom" . | nindent 12 }}
             {{- include "velai.agentConfigEnvFrom" (dict "root" . "agent" "conversation") | nindent 12 }}
           readinessProbe:

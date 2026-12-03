@@ -639,28 +639,22 @@ lifecycle:
 {{- end -}}
 
 {{/* Incident Flow connection for an agent that writes incident-step events (orchestrator, on-call,
-     RCA, conversation): the four values the Admin Console saved, key by key from the Secret(s)
-     events-opensearch.yaml syncs (optional, so the agent starts before they are saved). Emits
-     nothing without externalSecrets. Call with $. */}}
-{{- define "velai.eventsOpenSearchEnv" -}}
+     RCA, conversation): the Secret(s) events-opensearch.yaml syncs, which hold ONLY the OPENSEARCH_*
+     values the Admin Console saved. envFrom (optional), listed BEFORE the agent's own config Secrets:
+     on a duplicate key the later source wins, so an agent whose own settings carry OPENSEARCH_URL /
+     _USER / _PASSWORD (conversation and RCA use them for log search) keeps its own connection instead
+     of being re-pointed at the Incident Flow store. Emits nothing without externalSecrets. Call with $. */}}
+{{- define "velai.eventsOpenSearchEnvFrom" -}}
 {{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
 {{- $fn := include "velai.fullname" . -}}
-{{- $b := .Values.secretBackend -}}
-{{- $pwSecret := ternary (printf "%s-events-opensearch-secret" $fn) (printf "%s-events-opensearch" $fn) (eq $b "aws") -}}
-{{- range $env := list "OPENSEARCH_URL" "OPENSEARCH_USER" "OPENSEARCH_EVENTS_INDEX" }}
-- name: {{ $env }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ $fn }}-events-opensearch
-      key: {{ $env }}
-      optional: true
+- secretRef:
+    name: {{ $fn }}-events-opensearch
+    optional: true
+{{- if eq .Values.secretBackend "aws" }}
+- secretRef:
+    name: {{ $fn }}-events-opensearch-secret
+    optional: true
 {{- end }}
-- name: OPENSEARCH_PASSWORD
-  valueFrom:
-    secretKeyRef:
-      name: {{ $pwSecret }}
-      key: OPENSEARCH_PASSWORD
-      optional: true
 {{- end }}
 {{- end -}}
 
