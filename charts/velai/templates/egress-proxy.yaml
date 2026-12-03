@@ -67,6 +67,7 @@ data:
     # Order matters: the denies come first so that nothing below can widen them.
     http_access deny !Safe_ports
     http_access deny CONNECT !SSL_ports
+    http_access deny manager
     http_access deny denied_dsts
     http_access allow allowed_dsts
     # The rule that makes this an allowlist rather than a suggestion.
@@ -89,8 +90,9 @@ data:
     forwarded_for delete
     via off
 
-    # Do not answer as a proxy to anything that has not been allowed above.
-    http_access deny manager
+    # (the cache-manager interface is refused by "http_access deny manager" ahead of the allowlist)
+    # No ICMP pinger: it needs raw sockets, which the dropped capabilities don't allow.
+    pinger_enable off
     # (no dns_v4_first: obsolete since squid 5, which prefers a working address family itself)
     pid_filename none
     {{- with $ep.extraConfig }}

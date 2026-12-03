@@ -1,4 +1,4 @@
-{{- if .Values.redis.enabled }}
+{{- if include "velai.redisDeployed" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -59,9 +59,15 @@ spec:
             {{- $mm := .Values.redis.maxmemory }}
             {{- if not $mm }}
             {{- $lim := toString ((.Values.redis.resources.limits | default dict).memory | default "") }}
-            {{- $mi := 0 }}
-            {{- if hasSuffix "Gi" $lim }}{{ $mi = mul (atoi (trimSuffix "Gi" $lim)) 1024 }}{{ else if hasSuffix "Mi" $lim }}{{ $mi = atoi (trimSuffix "Mi" $lim) }}{{ end }}
-            {{- if gt (int $mi) 0 }}{{ $mm = printf "%dmb" (div (mul $mi 80) 100) }}{{ end }}
+            {{- $mb := 0.0 }}
+            {{- if hasSuffix "Gi" $lim }}{{ $mb = mulf (float64 (trimSuffix "Gi" $lim)) 1024 }}
+            {{- else if hasSuffix "Mi" $lim }}{{ $mb = float64 (trimSuffix "Mi" $lim) }}
+            {{- else if hasSuffix "G" $lim }}{{ $mb = divf (mulf (float64 (trimSuffix "G" $lim)) 1000000000) 1048576 }}
+            {{- else if hasSuffix "M" $lim }}{{ $mb = divf (mulf (float64 (trimSuffix "M" $lim)) 1000000) 1048576 }}
+            {{- else if regexMatch "^[0-9]+$" $lim }}{{ $mb = divf (float64 $lim) 1048576 }}
+            {{- else if $lim }}{{ fail (printf "redis.resources.limits.memory=%q: can't derive --maxmemory from it; set redis.maxmemory (e.g. \"800mb\")." $lim) }}
+            {{- end }}
+            {{- if gt $mb 0.0 }}{{ $mm = printf "%dmb" (int (floor (mulf $mb 0.8))) }}{{ end }}
             {{- end }}
             {{- with $mm }}
             - "--maxmemory"

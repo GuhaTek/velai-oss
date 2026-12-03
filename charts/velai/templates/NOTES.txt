@@ -1,13 +1,41 @@
 VelAI is installing into namespace "{{ .Release.Namespace }}".
 
 Components:
-{{- if .Values.adminConsole.enabled }}  ✓ Admin Console{{- end }}
-{{- if .Values.orchestrator.enabled }}  ✓ Orchestrator{{- end }}
-{{- if .Values.oncall.enabled }}  ✓ On-call agent{{- end }}
-{{- if .Values.redis.enabled }}  ✓ Redis{{- end }}
-{{- if and .Values.oncall.enabled .Values.vexa.enabled }}  ✓ Meeting bot + live transcript (Vexa){{- end }}
-{{- if .Values.postgresql.enabled }}  ✓ PostgreSQL{{- end }}
-{{- if (include "velai.obsOn" .) }}  ✓ Observability (OTel Collector, OpenSearch, Prometheus, Grafana{{ if .Values.observability.logs.enabled }}, container logs{{ end }}){{- end }}
+{{- if .Values.adminConsole.enabled }}
+  ✓ Admin Console
+{{- end }}
+{{- if .Values.orchestrator.enabled }}
+  ✓ Orchestrator
+{{- end }}
+{{- if .Values.oncall.enabled }}
+  ✓ On-call agent
+{{- end }}
+{{- if (.Values.conversation | default dict).enabled }}
+  ✓ Conversation agent
+{{- end }}
+{{- if (.Values.rca | default dict).enabled }}
+  ✓ RCA agent + Qdrant
+{{- end }}
+{{- if (.Values.remediation | default dict).enabled }}
+  ✓ Remediation agent
+{{- end }}
+{{- range $m := list "kubernetes" "prometheus" "newrelic" "opensearch" "gitlab" }}
+{{- if (index $.Values.mcp $m).enabled }}
+  ✓ MCP server: {{ $m }}
+{{- end }}
+{{- end }}
+{{- if include "velai.redisDeployed" . }}
+  ✓ Redis
+{{- end }}
+{{- if and .Values.oncall.enabled .Values.vexa.enabled }}
+  ✓ Meeting bot + live transcript (Vexa)
+{{- end }}
+{{- if .Values.postgresql.enabled }}
+  ✓ PostgreSQL
+{{- end }}
+{{- if (include "velai.obsOn" .) }}
+  ✓ Observability (OTel Collector, OpenSearch, Prometheus, Grafana{{ if .Values.observability.logs.enabled }}, container logs{{ end }})
+{{- end }}
 
 1) Confirm the required Secrets exist (the agents fail closed without a valid licence):
    - {{ .Values.license.existingSecret }}  (licence bundle: VELAI_TENANT_SLUG / URL / KEY / CA)

@@ -813,8 +813,8 @@ observability:
     resources:
       requests: { cpu: "100m", memory: "256Mi" }
       limits:   { cpu: "500m", memory: "512Mi" }
-  # Publish the UIs on an Ingress. OFF by default: Prometheus and OpenSearch Dashboards have no
-  # login of their own here, so expose them only behind an authenticating proxy / internal-only
+  # Publish the UIs on an Ingress. OFF by default: Prometheus has no login of its own (Dashboards
+  # asks for an OpenSearch user), so expose them only behind an authenticating proxy / internal-only
   # ingress class. TLS is required — the template refuses to render without it.
   ingress:
     enabled: false

@@ -356,7 +356,7 @@ spec:
       ports:
         - { protocol: TCP, port: {{ .Values.mcp.port }} }
 {{- end }}
-{{- if .Values.redis.enabled }}
+{{- if include "velai.redisDeployed" . }}
 ---
 # ── Redis <- its clients ────────────────────────────────────────────────────────
 # orchestrator (queue), on-call, admin console (chat history), RCA (DB 1), remediation + ingest.

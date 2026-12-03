@@ -463,7 +463,8 @@ data:
       {{- end }}
     processors:
       batch: {}
-      # Redact credentials passed in URL query strings before anything is stored. The meeting bot
+      # Redact credentials before anything is stored: key=value query/form secrets (any case),
+      # Bearer/Basic tokens and user:password@ in URLs, in span, span-event, resource and log fields. The meeting bot
       # calls on-call's /bot/status_change?token=<BOT_CALLBACK_TOKEN> (the upstream bot can't send
       # headers), and that URL shows up in HTTP span attributes (url.query, url.full, http.target,
       # http.url) and in on-call's access-log lines collected by otel-logs.
@@ -472,12 +473,24 @@ data:
         trace_statements:
           - context: span
             statements:
-              - 'replace_all_patterns(span.attributes, "value", "(token|api_key|apikey|access_token)=[^&[:space:]]+", "$$1=REDACTED")'
+              - 'replace_all_patterns(span.attributes, "value", "(?i)(token|api_key|apikey|access_token|password|secret)=[^&[:space:]]+", "$$1=REDACTED")'
+              - 'replace_all_patterns(span.attributes, "value", "(?i)(bearer|basic) [A-Za-z0-9._~+/=-]+", "$$1 REDACTED")'
+              - 'replace_all_patterns(span.attributes, "value", "://[^/:@[:space:]]*:[^/@[:space:]]+@", "://REDACTED@")'
+              - 'replace_all_patterns(resource.attributes, "value", "(?i)(token|api_key|apikey|access_token|password|secret)=[^&[:space:]]+", "$$1=REDACTED")'
+          - context: spanevent
+            statements:
+              - 'replace_all_patterns(spanevent.attributes, "value", "(?i)(token|api_key|apikey|access_token|password|secret)=[^&[:space:]]+", "$$1=REDACTED")'
+              - 'replace_all_patterns(spanevent.attributes, "value", "(?i)(bearer|basic) [A-Za-z0-9._~+/=-]+", "$$1 REDACTED")'
+              - 'replace_all_patterns(spanevent.attributes, "value", "://[^/:@[:space:]]*:[^/@[:space:]]+@", "://REDACTED@")'
         log_statements:
           - context: log
             statements:
-              - 'replace_pattern(log.body, "(token|api_key|apikey|access_token)=[^&[:space:]]+", "$$1=REDACTED")'
-              - 'replace_all_patterns(log.attributes, "value", "(token|api_key|apikey|access_token)=[^&[:space:]]+", "$$1=REDACTED")'
+              - 'replace_pattern(log.body, "(?i)(token|api_key|apikey|access_token|password|secret)=[^&[:space:]]+", "$$1=REDACTED")'
+              - 'replace_pattern(log.body, "(?i)(bearer|basic) [A-Za-z0-9._~+/=-]+", "$$1 REDACTED")'
+              - 'replace_pattern(log.body, "://[^/:@[:space:]]*:[^/@[:space:]]+@", "://REDACTED@")'
+              - 'replace_all_patterns(log.attributes, "value", "(?i)(token|api_key|apikey|access_token|password|secret)=[^&[:space:]]+", "$$1=REDACTED")'
+              - 'replace_all_patterns(log.attributes, "value", "(?i)(bearer|basic) [A-Za-z0-9._~+/=-]+", "$$1 REDACTED")'
+              - 'replace_all_patterns(log.attributes, "value", "://[^/:@[:space:]]*:[^/@[:space:]]+@", "://REDACTED@")'
     exporters:
       opensearch:
         http:
@@ -654,7 +667,7 @@ data:
       health_check:
         endpoint: 0.0.0.0:13133
     receivers:
-      kubeletstats:
+      kubelet_stats:
         collection_interval: 30s
         auth_type: serviceAccount
         # The node's IP, not its name: node names don't resolve from pods on every distribution
@@ -674,7 +687,7 @@ data:
       extensions: [health_check]
       pipelines:
         metrics:
-          receivers: [kubeletstats]
+          receivers: [kubelet_stats]
           processors: [batch]
           exporters: [otlp]
 ---
@@ -928,10 +941,16 @@ data:
             action: replace
             target_label: __metrics_path__
             regex: (.+)
-          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+          # prometheus.io/port: pod IP + that port, IPv6 bracketed (as the prometheus-community chart).
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
             action: replace
-            regex: ([^:]+)(?::\d+)?;(\d+)
-            replacement: $1:$2
+            regex: (\d+);(([A-Fa-f0-9]{1,4}::?){1,7}[A-Fa-f0-9]{1,4})
+            replacement: "[$2]:$1"
+            target_label: __address__
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
+            action: replace
+            regex: (\d+);((([0-9]+?)(\.|$)){4})
+            replacement: "$2:$1"
             target_label: __address__
           - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_component]
             action: replace

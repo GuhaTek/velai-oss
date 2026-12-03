@@ -2,6 +2,14 @@
 {{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
+{{/* "true" when the in-chart Redis is deployed: redis.enabled AND something in this release uses it
+     (console, orchestrator, on-call, RCA, remediation, the meeting bot). A conversation-only
+     instance release has no Redis client, so it gets no idle Redis Stack. */}}
+{{- define "velai.redisDeployed" -}}
+{{- $v := .Values -}}
+{{- if and $v.redis.enabled (or $v.adminConsole.enabled $v.orchestrator.enabled $v.oncall.enabled ($v.rca | default dict).enabled ($v.remediation | default dict).enabled) -}}true{{- end -}}
+{{- end -}}
+
 {{/* Guard for `helm upgrade --reuse-values` across chart versions: Helm then uses the OLD release's
      values instead of this chart's defaults, so whole sections added in 0.5.0 are missing and the
      templates would die on a raw nil pointer. Called from velai.fullname, which every template
@@ -304,7 +312,7 @@ redis://{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}
 {{- if and (or ($v.rca | default dict).enabled ($v.remediation | default dict).enabled) (not ($v.agentKeys | default dict).existingSecret) }}{{ $out = append $out "agentKeys.existingSecret (RCA_API_KEY, QDRANT_API_KEY)" }}{{ end -}}
 {{- if and (include "velai.obsOn" .) (not $v.observability.existingSecret) }}{{ $out = append $out "observability.existingSecret (OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH, GRAFANA_ADMIN_PASSWORD, OPENSEARCH_DASHBOARDS_PASSWORD, OPENSEARCH_EVENTS_PASSWORD, OPENSEARCH_COLLECTOR_PASSWORD, OPENSEARCH_COLLECTOR_BASIC_AUTH)" }}{{ end -}}
 {{- if and (include "velai.obsOn" .) $v.observability.opensearch.security.enabled (not ($v.observability.opensearch.tls | default dict).existingSecret) }}{{ $out = append $out "observability.opensearch.tls.existingSecret (root-ca.pem, node.pem, node-key.pem)" }}{{ end -}}
-{{- if and $v.redis.enabled $v.redis.auth (not $v.redis.existingSecret) }}{{ $out = append $out "redis.existingSecret (REDIS_PASSWORD)" }}{{ end -}}
+{{- if and (include "velai.redisDeployed" .) $v.redis.auth (not $v.redis.existingSecret) }}{{ $out = append $out "redis.existingSecret (REDIS_PASSWORD)" }}{{ end -}}
 {{- if and $v.oncall.enabled $v.vexa.enabled (not $v.vexa.existingSecret) }}{{ $out = append $out "vexa.existingSecret (BOT_CALLBACK_TOKEN)" }}{{ end -}}
 {{- if and $v.postgresql.enabled (not $v.postgresql.externalUrl) }}{{ $out = append $out "postgresql.externalUrl (the in-chart PostgreSQL builds its DSN from a looked-up password)" }}{{ end -}}
 {{- join "; " $out -}}
@@ -788,7 +796,7 @@ topologySpreadConstraints:
 {{- $img := .image -}}
 {{- if not (regexMatch ":[^/]+$" $img) -}}
 {{- if contains "@" .root.Values.oncall.image -}}
-{{- fail (printf "oncall.image is pinned by digest (%s), so the meeting-bot images can't follow its version (each image has its own digest). Pin vexa.botManager.image, vexa.botManager.bot.image, vexa.whisperLive.image and vexa.collector.image explicitly (tag or @sha256 digest), or set vexa.enabled=false." .root.Values.oncall.image) -}}
+{{- fail (printf "oncall.image is pinned by digest (%s), so the meeting-bot images can't follow its version (each image has its own digest). Pin vexa.botManager.image, vexa.botManager.botImage, vexa.whisperLive.image and vexa.collector.image explicitly (tag or @sha256 digest), or set vexa.enabled=false." .root.Values.oncall.image) -}}
 {{- end -}}
 {{- $tag := regexFind ":[^/]+$" .root.Values.oncall.image | default ":latest" -}}
 {{- $img = printf "%s%s" $img $tag -}}
