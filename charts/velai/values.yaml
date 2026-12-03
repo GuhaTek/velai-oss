@@ -491,6 +491,7 @@ redis:
 postgresql:
   enabled: true
   image: "postgres:16-alpine"
+  runAsUser: 70       # the image's postgres uid/gid (alpine images: 70, Debian images: 999)
   port: 5432
   database: "velai"
   username: "velai"
