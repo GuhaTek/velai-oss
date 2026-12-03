@@ -366,6 +366,11 @@ agentKeys:
 gitops:
   requireExistingSecrets: false
 
+# Bind address for the in-chart services that don't listen on IPv6 by themselves (OpenSearch
+# Dashboards, Qdrant). "0.0.0.0" = IPv4. On IPv6 single-stack or IPv6-primary dual-stack clusters set
+# "::" (not on hosts with IPv6 disabled in the kernel, where binding "::" fails).
+listenAddress: "0.0.0.0"
+
 # ── Licence ──────────────────────────────────────────────────────────────────
 # The agents authenticate to the VelAI licence server on startup + daily. Create
 # the Secret below from the credential bundle you were issued (it holds
@@ -595,6 +600,9 @@ networkPolicy:
   extraIngressNamespaces: []
   # Namespace running kube-dns / CoreDNS (DNS egress is allowed explicitly).
   dnsNamespace: "kube-system"
+  # Restricted egress only: DNS servers outside dnsNamespace, e.g. NodeLocal DNSCache's
+  # 169.254.20.10 (GKE Autopilot and clusters with node-local-dns). Harmless when unused.
+  dnsCidrs: ["169.254.20.10/32"]
   # Node CIDRs, only for CNIs that also police kubelet -> pod traffic (probes / port-forward fail).
   nodeCidrs: []
   # Escape hatch: any pod in the namespace may reach any VelAI pod (rules the policies out).
@@ -611,6 +619,9 @@ networkPolicy:
     # clusters: `kubectl get endpoints kubernetes`), and the metadata / pod-identity endpoints your
     # cloud identity uses (169.254.169.254/32 GKE Workload Identity and IMDS, 169.254.170.23/32 EKS
     # Pod Identity). AKS Workload Identity also needs login.microsoftonline.com in the proxy allowlist.
+    # Cilium: ipBlock rules don't match the API server, nodes or the kubelet unless Cilium runs with
+    # policy-cidr-match-mode=nodes; without it restricted mode cuts off console Save & Apply, the
+    # meeting bot's Jobs, Prometheus discovery and kubelet metrics.
     vpcCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
     extraCidrs: []
 

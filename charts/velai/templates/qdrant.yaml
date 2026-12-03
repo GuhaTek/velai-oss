@@ -42,6 +42,8 @@ spec:
           ports:
             - containerPort: {{ .Values.qdrant.port }}
           env:
+            - name: QDRANT__SERVICE__HOST
+              value: {{ .Values.listenAddress | default "0.0.0.0" | quote }}
             - name: QDRANT__SERVICE__API_KEY
               valueFrom:
                 secretKeyRef:

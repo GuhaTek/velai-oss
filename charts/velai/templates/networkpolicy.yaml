@@ -70,6 +70,11 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ $np.dnsNamespace | quote }}
+        {{- range ($np.dnsCidrs | default list) }}
+        # Node-local DNS cache (NodeLocal DNSCache, GKE Autopilot): answers on a link-local address
+        # on the node, which no namespaceSelector matches.
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }
@@ -107,6 +112,11 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ $np.dnsNamespace | quote }}
+        {{- range ($np.dnsCidrs | default list) }}
+        # Node-local DNS cache (NodeLocal DNSCache, GKE Autopilot): answers on a link-local address
+        # on the node, which no namespaceSelector matches.
+        - ipBlock: { cidr: {{ . | quote }} }
+        {{- end }}
       ports:
         - { protocol: UDP, port: 53 }
         - { protocol: TCP, port: 53 }

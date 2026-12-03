@@ -288,7 +288,7 @@ metadata:
     {{- include "velai.labels" . | nindent 4 }}
 data:
   opensearch_dashboards.yml: |
-    server.host: "0.0.0.0"
+    server.host: {{ .Values.listenAddress | default "0.0.0.0" | quote }}
     opensearch.hosts: ["{{ $osUrl }}"]
     # OpenSearch's certificate is from the chart's private CA — authenticate, don't verify.
     opensearch.ssl.verificationMode: none
@@ -351,6 +351,15 @@ spec:
           {{- end }}
           ports:
             - { containerPort: 5601, name: http }
+          # TCP, not HTTP: with the security plugin on every HTTP path asks for a login.
+          readinessProbe:
+            tcpSocket: { port: 5601 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: 5601 }
+            initialDelaySeconds: 180
+            periodSeconds: 20
           volumeMounts:
             - name: config
               mountPath: /usr/share/opensearch-dashboards/config/opensearch_dashboards.yml
