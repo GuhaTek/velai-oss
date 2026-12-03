@@ -463,6 +463,10 @@ redis:
   command: ~
   port: 6379
   auth: true
+  # Redis memory ceiling ("" = 80% of resources.limits.memory) and what happens at it: noeviction
+  # refuses new writes rather than evicting queue entries / checkpoints or being OOM-killed.
+  maxmemory: ""
+  maxmemoryPolicy: noeviction
   existingSecret: ""                # pre-created Secret with key REDIS_PASSWORD; empty = generated
   # Use your own Redis instead (it MUST have the RediSearch + RedisJSON modules, e.g. Redis Stack /
   # Redis Enterprise — most plain managed Redis offerings don't). Include the password in the URL:

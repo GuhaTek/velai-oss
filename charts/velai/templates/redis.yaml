@@ -52,6 +52,23 @@ spec:
             - ""
             - "--dir"
             - "/data"
+            {{- /* A memory ceiling below the container limit, refusing writes (noeviction: queues and
+                   checkpoints must not be silently evicted) instead of being OOM-killed, which would
+                   drop everything in this non-persistent Redis. redis.maxmemory, or 80% of
+                   resources.limits.memory (Gi/Mi). */}}
+            {{- $mm := .Values.redis.maxmemory }}
+            {{- if not $mm }}
+            {{- $lim := toString ((.Values.redis.resources.limits | default dict).memory | default "") }}
+            {{- $mi := 0 }}
+            {{- if hasSuffix "Gi" $lim }}{{ $mi = mul (atoi (trimSuffix "Gi" $lim)) 1024 }}{{ else if hasSuffix "Mi" $lim }}{{ $mi = atoi (trimSuffix "Mi" $lim) }}{{ end }}
+            {{- if gt (int $mi) 0 }}{{ $mm = printf "%dmb" (div (mul $mi 80) 100) }}{{ end }}
+            {{- end }}
+            {{- with $mm }}
+            - "--maxmemory"
+            - {{ . | quote }}
+            - "--maxmemory-policy"
+            - {{ $.Values.redis.maxmemoryPolicy | default "noeviction" | quote }}
+            {{- end }}
             {{- if .Values.redis.auth }}
             - "--requirepass"
             - "$(REDIS_PASSWORD)"
