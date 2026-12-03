@@ -460,7 +460,7 @@ http://{{ include "velai.fullname" . }}-otel-collector:4318
 {{- else if $o.remoteEndpoint -}}
 {{- $o.remoteEndpoint -}}
 {{- else if and $o.enabled (.Values.consoleAccess | default dict).namespace -}}
-http://{{ include "velai.fullname" . }}-otel-collector.{{ .Values.consoleAccess.namespace }}.svc.cluster.local:4318
+http://{{ include "velai.fullname" . }}-otel-collector.{{ .Values.consoleAccess.namespace }}.svc:4318
 {{- end -}}
 {{- end -}}
 

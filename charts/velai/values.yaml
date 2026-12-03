@@ -759,7 +759,8 @@ observability:
   # written after it starts are shipped.
   logs:
     enabled: true
-    # Also collect the logs of agent-instance releases (namespaces <this namespace>-*).
+    # Also collect the logs of the console's agent-instance releases (namespaces
+    # velai-{oncall,conversation,rca,remediation}-<name>).
     includeInstanceNamespaces: true
     resources:
       requests: { cpu: "50m", memory: "128Mi" }

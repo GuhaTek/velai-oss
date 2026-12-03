@@ -438,7 +438,7 @@ generated. A `helm install --dry-run` without cluster access also prints this li
 | `egressProxy.enabled` | `false` | squid forward proxy with a destination allowlist; agents get `HTTP(S)_PROXY`. Add your LLM provider etc. to `egressProxy.extraAllowlist` |
 | `networkPolicy.egress.restrict` | `false` | only DNS, in-namespace, `egress.vpcCidrs` and the proxy are reachable (needs `egressProxy.enabled` + `networkPolicy.enabled`); enable after the proxy log shows no needed DENIED hosts |
 | `observability.enabled` | `true` | in-cluster OTel Collector, OpenSearch, Prometheus, Grafana (section 7) |
-| `observability.standalone` / `remoteEndpoint` | `false` / `""` | the stack runs only in the release with the Admin Console; agent-instance releases export to it (via `consoleAccess.namespace`) and its log shipper also collects their namespaces (`<namespace>-*`). `standalone=true` for a separate cluster |
+| `observability.standalone` / `remoteEndpoint` | `false` / `""` | the stack runs only in the release with the Admin Console; agent-instance releases export to it (via `consoleAccess.namespace`) and its log shipper also collects their namespaces (`velai-<type>-<name>`). `standalone=true` for a separate cluster |
 | `observability.logs.enabled` | `true` | ship container logs to OpenSearch (`otel-logs` DaemonSet, runs as root) |
 | `observability.opensearch.retention.days` | `30` | delete trace/log indices older than this |
 | `observability.opensearch.persistence.size` | `20Gi` | OpenSearch volume (traces + logs); not changeable after install |

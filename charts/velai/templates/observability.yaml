@@ -707,8 +707,12 @@ data:
         include:
           - "/var/log/pods/{{ .Release.Namespace }}_*/*/*.log"
           {{- if $obs.logs.includeInstanceNamespaces }}
-          # Agent-instance releases the console creates live in <namespace>-<type>-<name>.
-          - "/var/log/pods/{{ .Release.Namespace }}-*_*/*/*.log"
+          # Agent-instance releases the console creates: namespaces velai-<type>-<name> (fixed
+          # prefix, whatever namespace the console runs in). Only those four types, so another
+          # install in e.g. velai-staging is never collected here.
+          {{- range $t := list "oncall" "conversation" "rca" "remediation" }}
+          - "/var/log/pods/velai-{{ $t }}-*_*/*/*.log"
+          {{- end }}
           {{- end }}
         # Never ship the log agent's own output — that would feed back on itself.
         exclude: ["/var/log/pods/{{ .Release.Namespace }}_{{ $fn }}-otel-logs-*/*/*.log"]
@@ -811,27 +815,29 @@ metadata:
   labels:
     {{- include "velai.labels" . | nindent 4 }}
 ---
+# Namespaced: the only service discovery is `role: pod` in this namespace (scrape config below), so
+# no cluster-wide list of pods (and their literal env values) in other namespaces.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
-  name: {{ $fn }}-{{ .Release.Namespace }}-observability-prometheus
+  name: {{ $fn }}-observability-prometheus
   labels:
     {{- include "velai.labels" . | nindent 4 }}
 rules:
   - apiGroups: [""]
-    resources: ["nodes", "services", "endpoints", "pods"]
+    resources: ["pods"]
     verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
-  name: {{ $fn }}-{{ .Release.Namespace }}-observability-prometheus
+  name: {{ $fn }}-observability-prometheus
   labels:
     {{- include "velai.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ $fn }}-{{ .Release.Namespace }}-observability-prometheus
+  kind: Role
+  name: {{ $fn }}-observability-prometheus
 subjects:
   - kind: ServiceAccount
     name: {{ $fn }}-observability-prometheus
