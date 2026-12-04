@@ -27,6 +27,9 @@ policies out during an incident.
 {{- if and $np.egress.restrict (not .Values.egressProxy.enabled) }}
 {{- fail "networkPolicy.egress.restrict=true requires egressProxy.enabled=true. Enable the proxy first, confirm its log shows no DENIED destinations your integrations need, then set restrict=true." }}
 {{- end }}
+{{- /* rca-agent in the "any source" public policy unless networkPolicy.rcaWebhookNamespaces names
+       the alert sources (then it gets its own policy). */ -}}
+{{- $rcaPublic := and (.Values.rca | default dict).enabled (not $np.rcaWebhookNamespaces) -}}
 {{- $mcpNames := list -}}
 {{- range $name := list "kubernetes" "prometheus" "newrelic" "opensearch" "gitlab" }}
 {{- if (index $.Values.mcp $name).enabled }}{{- $mcpNames = append $mcpNames (printf "mcp-%s" $name) -}}{{- end }}
@@ -275,10 +278,11 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/component
         operator: In
-        # rca-agent: its only entry point is the alert webhook (POST /webhook/alertmanager, bearer
-        # RCA_API_KEY). Console-added RCA instances run in their own namespace with no orchestrator,
-        # so the alert source (Alertmanager, ...) must reach it directly.
-        values: [orchestrator, oncall, admin-console{{ if (.Values.rca | default dict).enabled }}, rca-agent{{ end }}]
+        # rca-agent: its alert webhook (POST /webhook/alertmanager, bearer RCA_API_KEY). Console-added
+        # RCA instances run in their own namespace with no orchestrator, so the alert source
+        # (Alertmanager, ...) must reach it directly. networkPolicy.rcaWebhookNamespaces moves it to
+        # its own policy below, open to those namespaces only.
+        values: [orchestrator, oncall, admin-console{{ if $rcaPublic }}, rca-agent{{ end }}]
   policyTypes: [Ingress]
   ingress:
     {{- if or $np.publicIngressCidrs $np.ingressControllerNamespaces }}
@@ -297,10 +301,40 @@ spec:
     - ports:
     {{- end }}
         {{- $pubPorts := list (int .Values.orchestrator.port) (int .Values.oncall.port) (int .Values.adminConsole.port) }}
-        {{- if (.Values.rca | default dict).enabled }}{{ $pubPorts = append $pubPorts (int .Values.rca.port) }}{{ end }}
+        {{- if $rcaPublic }}{{ $pubPorts = append $pubPorts (int .Values.rca.port) }}{{ end }}
         {{- range (uniq $pubPorts) }}
         - { protocol: TCP, port: {{ . }} }
         {{- end }}
+{{- if and (.Values.rca | default dict).enabled $np.rcaWebhookNamespaces }}
+---
+# ── RCA alert webhook <- networkPolicy.rcaWebhookNamespaces only ───────────────────
+# Instead of "any source": every pod of the listed namespaces (where Alertmanager / Grafana run, plus
+# the ingress controller's if alerts arrive through an Ingress), on the RCA port. A NetworkPolicy
+# cannot filter by HTTP path: those sources still reach every route on that port (the
+# unauthenticated /, /healthz, /health, /ready, /api/license/status, /metrics too). Path-level
+# filtering needs an Ingress or proxy in front. In-release callers (agents, console, the collector's /metrics scrape) keep their own
+# policies.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-rca-webhook
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: rca-agent
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range $np.rcaWebhookNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - { protocol: TCP, port: {{ .Values.rca.port }} }
+{{- end }}
 ---
 # ── Agent-to-agent HTTP ─────────────────────────────────────────────────────────
 # orchestrator -> on-call / conversation / RCA / remediation; RCA -> orchestrator (post-RCA
@@ -534,6 +568,7 @@ spec:
               - key: app.kubernetes.io/component
                 operator: In
                 values: [otel-collector, observability-dashboards, observability-jaeger, observability-retention,
+                         observability-security-sync,
                          orchestrator, oncall, rca-agent, conversation, admin-console, mcp-opensearch]
       ports:
         - { protocol: TCP, port: 9200 }

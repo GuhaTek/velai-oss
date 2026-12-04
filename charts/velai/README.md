@@ -330,14 +330,35 @@ configuration (whose certificates and admin client certificate have publicly kno
 demo users have well-known passwords). Instead:
 - TLS certificates come from a private CA the chart generates once into
   `<fullname>-observability-tls` (or `observability.opensearch.tls.existingSecret`); it also holds an
-  `admin.pem` / `admin-key.pem` client certificate for `securityadmin.sh`.
+  `admin.pem` / `admin-key.pem` client certificate (the superadmin credential) used only by the
+  security-sync Job below.
 - Only four users exist, each with a generated password in `<fullname>-observability`:
   `admin` (retention job; people signing in to Dashboards), `kibanaserver` (the Dashboards server),
   `velai-events` (Incident Flow: the events index only) and `velai-collector` (the collector:
   writes `ss4o_*` traces and logs only). An init container hashes
   them at pod start, so nothing secret is rendered into a manifest.
-- The users are loaded on the **first** start; afterwards change passwords with the security REST
-  API (or `securityadmin.sh` with the admin certificate), then update the Secret to match.
+- OpenSearch itself loads these users only into an empty security index (its first start). The
+  `<fullname>-observability-security-sync-r<revision>` Job (`observability.opensearch.securitySync`,
+  default on) runs on every install and upgrade and creates or updates **only** VelAI's objects:
+  the four users above, the roles `velai_events` / `velai_collector` and their role mappings. It
+  uses the security REST API, one object per call, with the admin client certificate. So a
+  rotated password in the Secret or a user added by a chart upgrade takes effect, while
+  **users, roles and mappings you add in Dashboards (Security) are kept.** A VelAI user whose
+  password still works is not rewritten; a repeat run changes nothing. If any object fails, the
+  Job lists it and ends Failed (`kubectl logs job/<name>`); re-running is safe. `helm upgrade`
+  does not wait for it. Under GitOps (revision stays 1) it runs once: recreate the Job after
+  changing passwords.
+- Requirements: with `observability.opensearch.tls.existingSecret`, the Secret must also hold
+  `admin.pem` / `admin-key.pem`. If the chart can read that Secret at install it refuses to
+  install without them; otherwise the Job stops with the same message. The Job verifies the
+  node certificate against `root-ca.pem`, including the hostname, so `node.pem` needs the DNS
+  name `<fullname>-observability-opensearch`. Set `securitySync=false` to manage users yourself.
+- Security of the admin certificate: it is mounted read-only only into the short-lived sync pod
+  (no service-account token, the CA and admin pair only, never the node key). curl reads it in
+  place; it is never copied, logged or put on a command line. Passwords reach the pod as
+  `secretKeyRef` env and go to curl and `hash.sh` through stdin or an env-var name, not argv.
+  Anyone who can read Secrets or create pods in this namespace could already read that
+  certificate. The Job does not widen that, but keep namespace RBAC tight.
 
 ## Sizing and changes from 0.4.x
 
@@ -391,7 +412,7 @@ For GitOps, pre-create these Secrets (with your secret tooling, e.g. Sealed Secr
 |---|---|---|
 | `internalToken.existingSecret` | `INTERNAL_API_TOKEN`, `MCP_AUTH_TOKEN` | always |
 | `observability.existingSecret` | `OPENSEARCH_PASSWORD`, `OPENSEARCH_BASIC_AUTH` (base64 of `admin:<password>`), `GRAFANA_ADMIN_PASSWORD`, `OPENSEARCH_DASHBOARDS_PASSWORD`, `OPENSEARCH_EVENTS_PASSWORD`, `OPENSEARCH_COLLECTOR_PASSWORD`, `OPENSEARCH_COLLECTOR_BASIC_AUTH` (base64 of `velai-collector:<password>`) | observability on (the console release) |
-| `observability.opensearch.tls.existingSecret` | `root-ca.pem`, `node.pem`, `node-key.pem` (+ `nodeDn` / `adminDn` if your subjects differ) | OpenSearch security on |
+| `observability.opensearch.tls.existingSecret` | `root-ca.pem`, `node.pem`, `node-key.pem`, `admin.pem`, `admin-key.pem` (+ `nodeDn` / `adminDn` if your subjects differ) | OpenSearch security on |
 | `redis.existingSecret` | `REDIS_PASSWORD` | in-chart Redis with `redis.auth` |
 | `vexa.existingSecret` | `BOT_CALLBACK_TOKEN` | on-call with the meeting bot |
 | `agentKeys.existingSecret` | `RCA_API_KEY`, `QDRANT_API_KEY` | RCA or remediation |
@@ -448,6 +469,7 @@ generated. A `helm install --dry-run` without cluster access also prints this li
 | `rca.resources` | `3Gi` / `4Gi` memory | raised from 512Mi / 2Gi to the dev size; needs a node with 3Gi free |
 | `networkPolicy.enabled` | `true` | default-deny ingress for VelAI pods + per-component allows (datastores, MCP servers, agent APIs reachable only by their callers); needs an enforcing CNI |
 | `networkPolicy.ingressControllerNamespaces` / `publicIngressCidrs` | `[]` / `[]` (= any source) | optionally admit console / webhook / Slack traffic only from your ingress controller namespace or load-balancer CIDRs |
+| `networkPolicy.rcaWebhookNamespaces` | `[]` (= RCA port public like the rows above) | admit the RCA alert webhook port only from these namespaces (e.g. `monitoring` for Alertmanager; add the ingress controller's if alerts come through an Ingress). Not path-level: those sources still reach RCA's unauthenticated `/`, `/healthz`, `/health`, `/ready`, `/api/license/status`, `/metrics` |
 | `egressProxy.enabled` | `false` | squid forward proxy with a destination allowlist; agents get `HTTP(S)_PROXY`. Add your LLM provider etc. to `egressProxy.extraAllowlist` |
 | `networkPolicy.egress.restrict` | `false` | only DNS, in-namespace, `egress.vpcCidrs` and the proxy are reachable (needs `egressProxy.enabled` + `networkPolicy.enabled`); enable after the proxy log shows no needed DENIED hosts |
 | `observability.enabled` | `true` | in-cluster OTel Collector, OpenSearch, Prometheus, Grafana (section 7) |

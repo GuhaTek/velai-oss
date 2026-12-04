@@ -1,0 +1,99 @@
+{{- /*
+OpenSearch security sync (observability.opensearch.securitySync).
+
+OpenSearch loads the users / roles / mappings files (init-security.sh) only into an EMPTY security
+index (allow_default_init_securityindex): on a volume that already has one, a rotated password
+(observability.existingSecret) or a user added by a chart upgrade never takes effect, so Dashboards
+logins fail and the collector gets 401. This Job (sync-security.sh in the <fullname>-observability-
+opensearch-config ConfigMap) creates or replaces ONLY VelAI's own objects (velai.osManagedSecurity)
+through the Security REST API, one object per call, with the admin client certificate. Users, roles
+and mappings added in Dashboards are not touched. It runs on every install and upgrade (the name
+carries the Helm revision; Helm removes the previous revision's Job). Under GitOps the revision
+stays 1, so it runs once: recreate the Job after changing passwords there.
+
+The admin client certificate is the superadmin credential. It is mounted read-only, only into this
+short-lived pod (no service-account token, no other volumes), read in place by curl and never
+copied, printed or passed on a command line.
+*/ -}}
+{{- if and (include "velai.obsOn" .) .Values.observability.opensearch.security.enabled .Values.observability.opensearch.securitySync }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $osHost := printf "%s-observability-opensearch" $fn -}}
+{{- $secretName := include "velai.obsSecretName" . -}}
+{{- $tlsSecret := (.Values.observability.opensearch.tls | default dict).existingSecret | default (printf "%s-observability-tls" $fn) -}}
+{{- /* Your own TLS Secret (tls.existingSecret) must carry the admin client certificate for this Job.
+       Checked here when the Secret is readable at install time; otherwise (offline render, GitOps,
+       Secret created later) the Job itself stops with the same message instead of retrying. */ -}}
+{{- if (.Values.observability.opensearch.tls | default dict).existingSecret }}
+{{- with (lookup "v1" "Secret" .Release.Namespace $tlsSecret) }}
+{{- if not (and (hasKey (.data | default dict) "admin.pem") (hasKey (.data | default dict) "admin-key.pem")) }}
+{{- fail (printf "observability.opensearch.securitySync needs admin.pem and admin-key.pem (the client certificate named by tls.adminDn) in the Secret %s (observability.opensearch.tls.existingSecret). Add them, or set observability.opensearch.securitySync=false and manage OpenSearch users yourself." $tlsSecret) }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-observability-security-sync-r{{ .Release.Revision }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-security-sync
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: observability-security-sync
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000        # the opensearch image's own uid
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: sync
+          image: {{ .Values.observability.opensearch.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["bash", "/config/sync-security.sh"]
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          env:
+            - name: OS_HOST
+              value: {{ $osHost }}
+            - name: TLS_SECRET
+              value: {{ $tlsSecret }}
+            - name: ADMIN_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $secretName }}, key: OPENSEARCH_PASSWORD } }
+            - name: DASHBOARDS_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $secretName }}, key: OPENSEARCH_DASHBOARDS_PASSWORD } }
+            - name: EVENTS_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $secretName }}, key: OPENSEARCH_EVENTS_PASSWORD } }
+            - name: COLLECTOR_PASSWORD
+              valueFrom: { secretKeyRef: { name: {{ $secretName }}, key: OPENSEARCH_COLLECTOR_PASSWORD } }
+          resources:
+            requests: { cpu: "50m", memory: "128Mi" }
+            limits:   { cpu: "1", memory: "512Mi" }
+          volumeMounts:
+            - { name: os-config, mountPath: /config, readOnly: true }
+            - { name: admin-tls, mountPath: /certs, readOnly: true }
+      volumes:
+        - name: os-config
+          configMap:
+            name: {{ $osHost }}-config
+        - name: admin-tls
+          secret:
+            secretName: {{ $tlsSecret }}
+            defaultMode: 0440
+            # A missing key must not leave the pod stuck in CreateContainerConfigError: the script
+            # checks the files and stops with a message saying what to add.
+            optional: true
+            # The CA and the admin client certificate only (never the node key).
+            items:
+              - { key: root-ca.pem, path: root-ca.pem }
+              - { key: admin.pem, path: admin.pem }
+              - { key: admin-key.pem, path: admin-key.pem }
+{{- end }}

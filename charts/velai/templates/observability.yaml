@@ -2,6 +2,7 @@
 {{- $fn := include "velai.fullname" . -}}
 {{- $obs := .Values.observability -}}
 {{- $osHost := printf "%s-observability-opensearch" $fn -}}
+{{- $sec := include "velai.osManagedSecurity" . | fromYaml -}}
 {{- $osSecure := $obs.opensearch.security.enabled -}}
 {{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
 {{- $secretName := include "velai.obsSecretName" . -}}
@@ -22,7 +23,8 @@
 # OpenSearch security plugin is ON: :9200 speaks HTTPS and requires the `admin` user, whose
 # password lives in the observability Secret (observability-secret.yaml) and reaches every client
 # through a secretKeyRef. No demo configuration: certificates from the chart's private CA
-# (<fullname>-observability-tls) and only the users admin + kibanaserver (see the ConfigMap below).
+# (<fullname>-observability-tls) and VelAI's own users admin, kibanaserver, velai-events and
+# velai-collector (velai.osManagedSecurity; see the ConfigMap below).
 # In-cluster clients authenticate but do not verify the server certificate.
 # ============================================================================
 
@@ -31,11 +33,11 @@
 # The demo bootstrap ships certificates and an admin client certificate whose private keys are
 # public, plus demo users (kibanaro, readall, logstash, snapshotrestore, ...) with well-known
 # passwords. Instead: DISABLE_INSTALL_DEMO_CONFIG, our own certificates (<fullname>-observability-tls),
-# and an internal_users.yml with ONLY `admin` and `kibanaserver`, written at pod start by the
-# init container from the passwords in the observability Secret (so nothing is hashed at render
-# time and observability.existingSecret / GitOps work). The security index is initialised from
-# these files on first start (allow_default_init_securityindex); later changes to users go through
-# the security REST API or securityadmin.sh with the admin certificate.
+# and an internal_users.yml with ONLY VelAI's users, written at pod start by the init container
+# from the passwords in the observability Secret (so nothing is hashed at render time and
+# observability.existingSecret / GitOps work). The security index is initialised from these files
+# on first start only (allow_default_init_securityindex); afterwards the security-sync Job keeps
+# VelAI's own users / roles / mappings in step (sync-security.sh) and leaves every other one alone.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -63,65 +65,119 @@ data:
     plugins.security.system_indices.enabled: true
   init-security.sh: |
     #!/bin/sh
-    # Copy the image's default security files, then replace internal_users.yml with ONLY the two
-    # users VelAI uses, hashed with the plugin's own tool. Passwords arrive as env (secretKeyRef).
+    # Copy the image's default security files, then replace internal_users.yml with ONLY the users
+    # VelAI uses, hashed with the plugin's own tool (password read from the env var, not argv).
+    # Users, roles and mappings come from velai.osManagedSecurity, as in sync-security.sh.
     set -eu
     cp /usr/share/opensearch/config/opensearch-security/*.yml /security/
     export OPENSEARCH_JAVA_HOME=/usr/share/opensearch/jdk
     HASH=/usr/share/opensearch/plugins/opensearch-security/tools/hash.sh
-    a=$("$HASH" -p "$ADMIN_PASSWORD" 2>/dev/null | tail -n 1)
-    k=$("$HASH" -p "$DASHBOARDS_PASSWORD" 2>/dev/null | tail -n 1)
-    e=$("$HASH" -p "$EVENTS_PASSWORD" 2>/dev/null | tail -n 1)
-    c=$("$HASH" -p "$COLLECTOR_PASSWORD" 2>/dev/null | tail -n 1)
-    for h in "$a" "$k" "$e" "$c"; do
+    {{- range $name, $u := $sec.users }}
+    {{ $u.passwordEnv }}_HASH=$("$HASH" -env {{ $u.passwordEnv }} 2>/dev/null | tail -n 1)
+    {{- end }}
+    for h in {{ range $name, $u := $sec.users }}"${{ $u.passwordEnv }}_HASH" {{ end }}; do
       case "$h" in '$2'*) ;; *) echo "hash.sh produced no bcrypt hash" >&2; exit 1 ;; esac
     done
     cat > /security/internal_users.yml <<EOF
     _meta:
       type: "internalusers"
       config_version: 2
-    admin:
-      hash: "$a"
+    {{- range $name, $u := $sec.users }}
+    {{ $name }}:
+      hash: "${{ $u.passwordEnv }}_HASH"
       reserved: true
-      backend_roles: ["admin"]
-      description: "VelAI admin (retention job, people signing in to Dashboards)"
-    kibanaserver:
-      hash: "$k"
-      reserved: true
-      description: "OpenSearch Dashboards server user"
-    velai-events:
-      hash: "$e"
-      reserved: true
-      description: "Incident Flow: agents write and the console reads the events index only"
-    velai-collector:
-      hash: "$c"
-      reserved: true
-      description: "OTel collector: writes traces and logs (ss4o_*) only"
+      {{- with $u.backend_roles }}
+      backend_roles: {{ toJson . }}
+      {{- end }}
+      description: {{ $u.description | quote }}
+    {{- end }}
     EOF
     # Least-privilege roles for the two service users (appended to the image's defaults).
-    cat >> /security/roles.yml <<EOF
-    velai_events:
+    cat >> /security/roles.yml <<'EOF'
+    {{- range $name, $r := $sec.roles }}
+    {{ $name }}:
       reserved: true
-      cluster_permissions: ["cluster_monitor"]
-      index_permissions:
-        - index_patterns: ["{{ $obs.opensearch.eventsIndexPattern | default "velai-incident-events*" }}"]
-          allowed_actions: ["crud", "create_index", "indices:admin/mapping/put", "indices_monitor"]
-    velai_collector:
-      reserved: true
-      cluster_permissions: ["cluster_monitor", "cluster_composite_ops", "indices:admin/template/*", "indices:admin/index_template/*", "indices:admin/data_stream/*"]
-      index_permissions:
-        - index_patterns: ["ss4o_*"]
-          allowed_actions: ["crud", "create_index", "indices:admin/mapping/put", "indices:admin/data_stream/*", "indices_monitor"]
+      {{- toYaml $r | nindent 6 }}
+    {{- end }}
     EOF
-    cat >> /security/roles_mapping.yml <<EOF
-    velai_events:
+    cat >> /security/roles_mapping.yml <<'EOF'
+    {{- range $name, $m := $sec.rolesmapping }}
+    {{ $name }}:
       reserved: true
-      users: ["velai-events"]
-    velai_collector:
-      reserved: true
-      users: ["velai-collector"]
+      {{- toYaml $m | nindent 6 }}
+    {{- end }}
     EOF
-    echo "security config written: users admin, kibanaserver, velai-events, velai-collector"
+    echo "security config written: users {{ join ", " (keys $sec.users | sortAlpha) }}"
+  # Run by the security-sync Job (observability-security-sync.yaml). OpenSearch loads the files
+  # above only into an EMPTY security index (allow_default_init_securityindex), so on an existing
+  # volume a rotated password or a user / role added by a chart upgrade would never take effect.
+  # This creates or replaces ONLY the objects in velai.osManagedSecurity, each with its own REST
+  # call (PUT on one named object replaces that object alone), authenticated with the admin client
+  # certificate (reserved objects can only be changed with it). Every other user, role and mapping
+  # — e.g. people added in Dashboards — is left as it is. A user whose password still signs in is
+  # not rewritten. Any failure is reported by name and makes the Job fail (exit 1); a retry is safe.
+  sync-security.sh: |
+    #!/bin/bash
+    set -u
+    OS="https://${OS_HOST}:9200"
+    API="$OS/_plugins/_security/api"
+    HASH=/usr/share/opensearch/plugins/opensearch-security/tools/hash.sh
+    export OPENSEARCH_JAVA_HOME=/usr/share/opensearch/jdk
+    for f in root-ca.pem admin.pem admin-key.pem; do
+      if [ ! -s "/certs/$f" ]; then
+        echo "ERROR: $f is missing from the OpenSearch TLS Secret $TLS_SECRET. This Job needs root-ca.pem, admin.pem and admin-key.pem (admin.pem: the client certificate named by plugins.security.authcz.admin_dn); add them, or set observability.opensearch.securitySync=false and manage users yourself." >&2
+        exit 1
+      fi
+    done
+    # The admin key is read in place from the read-only Secret mount: never copied, printed or
+    # passed on a command line. The server certificate is verified against root-ca.pem (chain and
+    # hostname $OS_HOST).
+    adm() { curl -sS --cacert /certs/root-ca.pem --cert /certs/admin.pem --key /certs/admin-key.pem "$@"; }
+    ready=""
+    for i in $(seq 1 90); do
+      code=$(adm -o /dev/null -w '%{http_code}' "$OS/_plugins/_security/authinfo" 2>/tmp/curl.err) || true
+      if [ "$code" = 200 ]; then ready=1; break; fi
+      echo "waiting for $OS_HOST security index ($i/90): HTTP ${code:-none} $(head -c 200 /tmp/curl.err)"
+      sleep 10
+    done
+    [ -n "$ready" ] || { echo "ERROR: $OS_HOST not ready, its certificate did not verify against root-ca.pem (chain and hostname), or the admin certificate was refused; nothing changed" >&2; exit 1; }
+    failed=""
+    # PUT one named object (create or replace that object only). Body on stdin, not argv.
+    put() {
+      local out code
+      out=$(printf '%s' "$2" | adm -X PUT "$API/$1" -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}' 2>&1)
+      code=${out##*$'\n'}
+      case "$code" in
+        200|201) echo "$1: ${out%$'\n'*}" ;;
+        *) echo "ERROR: PUT $1 -> HTTP $code: ${out%$'\n'*}" >&2; failed="$failed $1" ;;
+      esac
+    }
+    # 200 when this user already signs in with the password in the Secret. Credentials go to curl
+    # through a config on stdin (not argv), with " and \ escaped for its quoted string.
+    signs_in() {
+      local pw="${!2}"
+      pw=${pw//\\/\\\\}; pw=${pw//\"/\\\"}
+      printf 'user = "%s:%s"\n' "$1" "$pw" | curl -sS -K - --cacert /certs/root-ca.pem -o /dev/null -w '%{http_code}' "$OS/_plugins/_security/authinfo" 2>/dev/null
+    }
+    sync_user() { # name, password env var, attributes (JSON object, no hash)
+      local h
+      if [ -z "${!2:-}" ]; then echo "ERROR: $2 is empty for user $1" >&2; failed="$failed internalusers/$1"; return; fi
+      if [ "$(signs_in "$1" "$2")" = 200 ]; then echo "internalusers/$1: unchanged"; return; fi
+      h=$("$HASH" -env "$2" 2>/dev/null | tail -n 1)
+      case "$h" in '$2'*) ;; *) echo "ERROR: hash.sh produced no bcrypt hash for $1" >&2; failed="$failed internalusers/$1"; return ;; esac
+      put "internalusers/$1" "{\"hash\":\"$h\",${3#\{}"
+    }
+    {{- range $name, $u := $sec.users }}
+    sync_user {{ $name }} {{ $u.passwordEnv }} {{ include "velai.shQuote" (toJson (merge (dict "reserved" true) (omit $u "passwordEnv"))) }}
+    {{- end }}
+    {{- range $name, $r := $sec.roles }}
+    put roles/{{ $name }} {{ include "velai.shQuote" (toJson (merge (dict "reserved" true) $r)) }}
+    {{- end }}
+    {{- range $name, $m := $sec.rolesmapping }}
+    put rolesmapping/{{ $name }} {{ include "velai.shQuote" (toJson (merge (dict "reserved" true) $m)) }}
+    {{- end }}
+    if [ -n "$failed" ]; then echo "security sync FAILED for:$failed (other objects were applied; re-running is safe)" >&2; exit 1; fi
+    echo "security sync done: only VelAI's users, roles and mappings were checked or written"
 ---
 {{- end }}
 # ── OpenSearch (traces + logs store) — StatefulSet + PVC ────────────────────
