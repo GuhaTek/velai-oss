@@ -316,6 +316,13 @@ read and write indices matching `observability.opensearch.eventsIndexPattern` (d
 `velai-incident-events*`), so it can't read traces or logs. The in-chart OpenSearch uses a self-signed certificate:
 set `adminConsole.opensearch.verifySsl=false` (or `caBundle`) so the console can read the events.
 
+The agents receive the Incident Flow connection as `VELAI_EVENTS_URL` / `_USER` / `_PASSWORD` /
+`_INDEX`, separate from the `OPENSEARCH_URL` / `_USER` / `_PASSWORD` the RCA and conversation agents
+use to search your logs. Orchestrator and on-call also get it under the `OPENSEARCH_*` names today's
+images read. **Known gap until the VelAI step-event code reads `VELAI_EVENTS_*`:** RCA and
+conversation steps don't appear in Incident Flow yet (they no longer write events into your log
+cluster either).
+
 ## OpenSearch security (observability)
 
 With `observability.opensearch.security.enabled` (default) OpenSearch does **not** use its demo

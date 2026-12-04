@@ -37,6 +37,7 @@ spec:
           ports:
             - containerPort: {{ .Values.conversation.port }}
           env:
+            {{- with (include "velai.eventsNamedEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.licenseEnv" . | nindent 12 }}
             {{- include "velai.versionEnv" .Values.conversation.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
@@ -49,7 +50,6 @@ spec:
               value: "http://{{ $fn }}-oncall:{{ .Values.oncall.port }}"
             {{- end }}
           envFrom:
-            {{- with (include "velai.eventsOpenSearchEnvFrom" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.commonEnvFrom" . | nindent 12 }}
             {{- include "velai.agentConfigEnvFrom" (dict "root" . "agent" "conversation") | nindent 12 }}
           readinessProbe:

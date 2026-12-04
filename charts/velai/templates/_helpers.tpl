@@ -655,10 +655,36 @@ lifecycle:
 
 {{/* Incident Flow connection for an agent that writes incident-step events (orchestrator, on-call,
      RCA, conversation): the Secret(s) events-opensearch.yaml syncs, which hold ONLY the OPENSEARCH_*
-     values the Admin Console saved. envFrom (optional), listed BEFORE the agent's own config Secrets:
-     on a duplicate key the later source wins, so an agent whose own settings carry OPENSEARCH_URL /
-     _USER / _PASSWORD (conversation and RCA use them for log search) keeps its own connection instead
-     of being re-pointed at the Incident Flow store. Emits nothing without externalSecrets. Call with $. */}}
+     values the Admin Console saved, as envFrom (optional) under the shared OPENSEARCH_* names that
+     today's velai_telemetry reads. ONLY for the orchestrator and on-call, which have no log-search
+     OpenSearch of their own; RCA and conversation use those names for log search, so they get the
+     connection only as VELAI_EVENTS_* (velai.eventsNamedEnv). Emits nothing without externalSecrets. */}}
+{{/* The Incident Flow connection under its OWN names (VELAI_EVENTS_URL / _USER / _PASSWORD / _INDEX),
+     for every agent that writes step events. The agents' log-search tools read OPENSEARCH_URL /
+     _USER / _PASSWORD for the customer's log cluster, so sharing those names breaks one feature or
+     the other whichever wins. velai_telemetry prefers these names when set (VelAI follow-up);
+     optional, so nothing is set until the console has saved Incident Flow. Call with $. */}}
+{{- define "velai.eventsNamedEnv" -}}
+{{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $pw := ternary (printf "%s-events-opensearch-secret" $fn) (printf "%s-events-opensearch" $fn) (eq .Values.secretBackend "aws") -}}
+{{- range $pair := list (list "VELAI_EVENTS_URL" "OPENSEARCH_URL") (list "VELAI_EVENTS_USER" "OPENSEARCH_USER") (list "VELAI_EVENTS_INDEX" "OPENSEARCH_EVENTS_INDEX") }}
+- name: {{ index $pair 0 }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $fn }}-events-opensearch
+      key: {{ index $pair 1 }}
+      optional: true
+{{- end }}
+- name: VELAI_EVENTS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $pw }}
+      key: OPENSEARCH_PASSWORD
+      optional: true
+{{- end }}
+{{- end -}}
+
 {{- define "velai.eventsOpenSearchEnvFrom" -}}
 {{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
 {{- $fn := include "velai.fullname" . -}}
