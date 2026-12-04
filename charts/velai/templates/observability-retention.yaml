@@ -39,7 +39,11 @@ a silent one is what gets discovered during a data-subject request.
 {{- $name := printf "%s-observability-retention" $fn -}}
 apiVersion: v1
 kind: ConfigMap
-meta{{ include "velai.retentionConfig" . }}
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+{{ include "velai.retentionConfig" . }}
 ---
 {{- $spec := include "velai.retentionJobSpec" . }}
 apiVersion: batch/v1
@@ -62,11 +66,6 @@ metadata:
 {{- $osHost := printf "%s-observability-opensearch" $fn -}}
 {{- $osSecure := $obs.opensearch.security.enabled -}}
 {{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
-{{- $name := printf "%s-observability-retention" $fn -}}
-data:
-  name: {{ $name }}
-  labels:
-    {{- include "velai.labels" . | nindent 4 }}
 data:
   policy.json: |
     {
