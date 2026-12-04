@@ -1,4 +1,4 @@
-{{- if .Values.redis.enabled }}
+{{- if include "velai.redisDeployed" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,16 +17,91 @@ spec:
         app.kubernetes.io/component: redis
     spec:
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- if .Values.security.hardened }}
+      # Redis makes no Kubernetes API calls. uid/gid 999 is the `redis` account in the redis and
+      # redis-stack images; fsGroup makes the /data emptyDir writable for it.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+      {{- end }}
       containers:
         - name: redis
           image: {{ .Values.redis.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
+          {{- /* redis.command unset (~) = by image: redis-stack images run redis-stack-server, which loads
+                 the RediSearch / RedisJSON modules the RCA agent's LangGraph checkpointer needs (without
+                 them it silently falls back to in-memory state); any other image (e.g. a mirrored plain
+                 redis) keeps its own entrypoint. An explicit list (or [] = image entrypoint) wins. */}}
+          {{- $cmd := .Values.redis.command }}
+          {{- if kindIs "invalid" $cmd }}{{- $cmd = ternary (list "redis-stack-server") (list) (contains "redis-stack" .Values.redis.image) }}{{- end }}
+          {{- with $cmd }}
+          command: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          args:
+            - "--port"
+            - {{ .Values.redis.port | quote }}
+            # No persistence: queues, chat history and checkpoints are working state, and the
+            # durable records live in PostgreSQL / Qdrant.
+            - "--appendonly"
+            - "no"
+            - "--save"
+            - ""
+            - "--dir"
+            - "/data"
+            {{- /* A memory ceiling below the container limit, refusing writes (noeviction: queues and
+                   checkpoints must not be silently evicted) instead of being OOM-killed, which would
+                   drop everything in this non-persistent Redis. redis.maxmemory, or 80% of
+                   resources.limits.memory (Gi/Mi). */}}
+            {{- $mm := .Values.redis.maxmemory }}
+            {{- if not $mm }}
+            {{- $lim := toString ((.Values.redis.resources.limits | default dict).memory | default "") }}
+            {{- $mb := 0.0 }}
+            {{- if hasSuffix "Gi" $lim }}{{ $mb = mulf (float64 (trimSuffix "Gi" $lim)) 1024 }}
+            {{- else if hasSuffix "Mi" $lim }}{{ $mb = float64 (trimSuffix "Mi" $lim) }}
+            {{- else if hasSuffix "G" $lim }}{{ $mb = divf (mulf (float64 (trimSuffix "G" $lim)) 1000000000) 1048576 }}
+            {{- else if hasSuffix "M" $lim }}{{ $mb = divf (mulf (float64 (trimSuffix "M" $lim)) 1000000) 1048576 }}
+            {{- else if regexMatch "^[0-9]+$" $lim }}{{ $mb = divf (float64 $lim) 1048576 }}
+            {{- else if $lim }}{{ fail (printf "redis.resources.limits.memory=%q: can't derive --maxmemory from it; set redis.maxmemory (e.g. \"800mb\")." $lim) }}
+            {{- end }}
+            {{- if gt $mb 0.0 }}{{ $mm = printf "%dmb" (int (floor (mulf $mb 0.8))) }}{{ end }}
+            {{- end }}
+            {{- with $mm }}
+            - "--maxmemory"
+            - {{ . | quote }}
+            - "--maxmemory-policy"
+            - {{ $.Values.redis.maxmemoryPolicy | default "noeviction" | quote }}
+            {{- end }}
+            {{- if .Values.redis.auth }}
+            - "--requirepass"
+            - "$(REDIS_PASSWORD)"
+            {{- end }}
+          {{- with (include "velai.redisPasswordEnv" $ | trim) }}
+          env:
+            {{- . | nindent 12 }}
+          {{- end }}
           ports:
             - containerPort: {{ .Values.redis.port }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+          startupProbe:
+            tcpSocket: { port: {{ .Values.redis.port }} }
+            periodSeconds: 5
+            failureThreshold: 60
           readinessProbe:
             tcpSocket: { port: {{ .Values.redis.port }} }
             initialDelaySeconds: 5
+          livenessProbe:
+            tcpSocket: { port: {{ .Values.redis.port }} }
+            periodSeconds: 20
           resources: {{- toYaml .Values.redis.resources | nindent 12 }}
+      volumes:
+        - name: data
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

@@ -43,6 +43,18 @@ adminConsole:
     # start on an unknown role.
     roleGroups: ""
   allowedDomain: ""       # restrict SSO sign-in to this email domain (optional)
+  ssoAllowedEmails: ""    # restrict SSO sign-in to these addresses (comma-separated; optional)
+  requireAssignedRole: false  # true = reject signed-in users with no assigned role (else chat-only member)
+  signinUrl: ""           # central sign-in page (https), e.g. https://login.your-company.com/signin
+  chatHistoryTurns: ~     # prior chat turns sent as context; empty = console default (5)
+  # Prometheus for the dashboard metric cards; empty = the in-chart one (observability.enabled).
+  prometheusUrl: ""
+  # TLS on the console's Incident Flow query to OpenSearch. verifySsl empty = verify (console
+  # default); set false for a self-signed OpenSearch (e.g. the in-chart one), or point caBundle at
+  # a CA file you mount into the console.
+  opensearch:
+    verifySsl: ~
+    caBundle: ""
   adminEmails: ""         # comma-separated emails granted the admin role
   sessionIdleMinutes: 30
   # Pre-created Secret with the admin-console runtime secrets:
@@ -77,12 +89,24 @@ orchestrator:
   # sealed and unsealed at start into a RAM-backed tmpfs, so they never touch disk. The image
   # fetches its key from the VelAI licence server at start (licence-gated, bound to your
   # cluster). Images built for one tenant (velai-tenant/<slug>/...) instead need VELAI_SEAL_KEY.
+  # The published velai-shared/orchestrator images are protected (sealed) builds — keep this true for them.
   protected:
-    enabled: false
+    enabled: true
     tmpfsSize: "256Mi"
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "1",    memory: "1Gi" }
+  # Alert ingest queue: "inproc" (default, in memory) or "redis" (durable Redis Streams,
+  # at-least-once — what production uses in dev's chart; needs Redis).
+  queueBackend: "inproc"
+  # CPU-based HPA (templates/hpa.yaml): 1 replica, up to 2 under CPU load. The Admin Console's
+  # "on" (scale to 1) is the HPA's floor; its "off" (scale to 0) pauses the HPA. Needs Redis
+  # (shared correlation store): set enabled=false if redis.enabled=false and no redis.url.
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 2
+    targetCPUUtilizationPercentage: 70
 
 oncall:
   enabled: true
@@ -96,12 +120,86 @@ oncall:
   # sealed and unsealed at start into a RAM-backed tmpfs, so they never touch disk. The image
   # fetches its key from the VelAI licence server at start (licence-gated, bound to your
   # cluster). Images built for one tenant (velai-tenant/<slug>/...) instead need VELAI_SEAL_KEY.
+  # The published velai-shared/oncall images are protected (sealed) builds — keep this true for them.
   protected:
-    enabled: false
+    enabled: true
     tmpfsSize: "256Mi"
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "1",    memory: "1Gi" }
+
+# ── Vexa meeting bot + live transcript (with the on-call agent) ─────────────
+# When on-call opens a war room it starts a meeting bot that joins the call (Google Meet / Teams /
+# Zoom), streams the audio to whisperlive (speech-to-text) and feeds the transcript to on-call's
+# summaries. Pods: vexa-bot-manager, whisperlive, transcription-collector, a bot-image pre-puller
+# per node, and one vexa-bot Job per live meeting (created at runtime by bot-manager).
+# Needs Redis. Set enabled=false for a text-only on-call agent (no bot, no live transcript).
+# Size: whisperlive needs a node with ~3Gi free (6Gi limit) and its image is ~6GB; each live
+# meeting adds a bot pod (250m / 1Gi request).
+vexa:
+  enabled: true
+  # Images below have no tag: they take the on-call image's tag (oncall.image), so pinning the
+  # on-call version pins the meeting bot too — every velai-shared image carries every release
+  # version. Add a tag (e.g. velai-shared/whisperlive:0.1.552) to pin one explicitly.
+  port: 8080
+  existingSecret: ""          # pre-created Secret with BOT_CALLBACK_TOKEN; empty = generated
+  botManager:
+    image: "velai-shared/vexa-bot-manager"
+    botImage: "velai-shared/vexa-bot"    # the per-meeting bot (Chrome)
+    replicas: 1
+    maxConcurrentBots: 15     # simultaneous meetings
+    maxActiveMs: "3600000"    # the bot leaves after 1h of meeting
+    botName: "VelAI Notetaker"
+    cameraEnabled: true       # show the logo tile
+    defaultAvatarUrl: ""      # empty = the VelAI logo shipped in the chart
+    transcribeEnabled: true
+    bot:                      # resources of each per-meeting bot pod
+      resources:
+        requests: { cpu: "250m", memory: "1Gi" }
+        limits:   { cpu: "1",    memory: "2Gi" }
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+    # Keep the bot image cached on every node so a bot joins faster (one idle container per node),
+    # re-pulled nightly by a small CronJob (kubectl rollout restart of the pre-puller).
+    prewarm:
+      enabled: true
+      priorityClassName: ""
+      nodeSelector: {}
+      tolerations: []         # empty = the chart-wide tolerations
+      refresh:
+        enabled: true
+        schedule: "0 3 * * *"
+        image: "registry.k8s.io/kubectl:v1.31.3"
+  whisperLive:
+    image: "velai-shared/whisperlive"
+    replicas: 1
+    # Must name the model baked into the image (any other is downloaded at start, needing egress).
+    model: "large"
+    compute: "int8"           # int8 on CPU (whisperlive runs on CPU only)
+    windowSeconds: "5"
+    vad: "true"               # skip non-speech audio (prevents invented phrases on silence)
+    minWindowSeconds: "0.4"
+    silenceRms: "0.005"
+    # Placement: empty = the chart-wide nodeSelector / tolerations / affinity. E.g. a dedicated node
+    # pool: nodeSelector {workload: whisperlive} + a matching toleration.
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    podAnnotations: {}        # e.g. {"karpenter.sh/do-not-disrupt": "true"} on Karpenter clusters
+    # Cache-hold DaemonSet for the large image on the nodes in prewarm.nodeSelector.
+    prewarm:
+      enabled: false
+      nodeSelector: {}
+    resources:
+      requests: { cpu: "250m", memory: "3Gi" }
+      limits:   { cpu: "2",    memory: "6Gi" }
+  collector:
+    image: "velai-shared/transcription-collector"
+    replicas: 1
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
 
 # ── Licensed agents (optional, all off by default) ───────────────────────────
 # Conversation, RCA and Remediation are paid add-ons: enable one only when your licence includes
@@ -112,7 +210,7 @@ oncall:
 conversation:
   enabled: false
   image: "velai-shared/conversation:latest"
-  replicas: 1
+  replicas: ~             # unset: starts at 1. A number pins it from Helm (only with autoscaling.enabled=false).
   port: 8080
   settingsScope: ""
   protected:
@@ -121,6 +219,13 @@ conversation:
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
     limits:   { cpu: "500m", memory: "512Mi" }
+  # CPU-based HPA (templates/hpa.yaml): 1 replica, up to 2 under CPU load; `replicas` above is
+  # ignored while it is on.
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 2
+    targetCPUUtilizationPercentage: 70
 
 # RCA agent: root-cause analysis over alerts, using the MCP servers below as its tools. Uses the
 # chart Redis (DB 1) and Qdrant (vector memory, below). Its alert webhook requires RCA_API_KEY,
@@ -134,9 +239,22 @@ rca:
   protected:
     enabled: true
     tmpfsSize: "256Mi"
+  # Daily expiry of stored investigations/postmortems in Qdrant (templates/rca-memory-retention.yaml).
+  # They carry transcript excerpts; without this they are kept forever. Points older than `days`
+  # (by their stored_at) are deleted; points without stored_at are kept unless purgeUndated=true.
+  # Needs an rca-agent image with the retention module (VelAI 2026-09 or later).
+  memoryRetention:
+    enabled: true
+    days: 90
+    schedule: "30 3 * * *"
+    suspend: false
+    dryRun: false          # true = count what would be deleted, delete nothing (try this first)
+    purgeUndated: false
+  # Same size as the internal dev deployment, which runs the agent's in-process model; the
+  # previous 512Mi / 2Gi risks an OOMKill under load. Needs a node with 3Gi free.
   resources:
-    requests: { cpu: "250m", memory: "512Mi" }
-    limits:   { cpu: "1",    memory: "2Gi" }
+    requests: { cpu: "250m", memory: "3Gi" }
+    limits:   { cpu: "1",    memory: "4Gi" }
 
 # Remediation agent: turns a completed RCA into a recovery plan, posted to Slack for approval, and
 # executes approved Kubernetes actions. Deployed with the embedding service below and shares the
@@ -177,6 +295,7 @@ qdrant:
   persistence:
     enabled: true
     size: "10Gi"
+    snapshotsSize: "2Gi"      # /qdrant/snapshots (with security.hardened, as in dev)
     storageClass: ""
   resources:
     requests: { cpu: "100m", memory: "256Mi" }
@@ -233,6 +352,24 @@ mcp:
 # without MCP_AUTH_TOKEN fails the install.
 internalToken:
   existingSecret: ""
+
+# RCA_API_KEY (the RCA alert webhook's bearer key) + QDRANT_API_KEY, generated into
+# <fullname>-agent-keys when RCA or remediation is on. Set existingSecret to supply your own
+# Secret with both keys (needed for GitOps, see below).
+agentKeys:
+  existingSecret: ""
+
+# GitOps (ArgoCD / Flux / helm template): these tools render without cluster access, so the chart
+# can't read back the passwords and tokens it generated and makes NEW ones on every sync, while
+# OpenSearch, Grafana and Redis keep the first. Pre-create the Secrets and set every
+# *.existingSecret (README "GitOps"). true = fail the render while any would still be generated.
+gitops:
+  requireExistingSecrets: false
+
+# Bind address for the in-chart services that don't listen on IPv6 by themselves (OpenSearch
+# Dashboards, Qdrant). "0.0.0.0" = IPv4. On IPv6 single-stack or IPv6-primary dual-stack clusters set
+# "::" (not on hosts with IPv6 disabled in the kernel, where binding "::" fails).
+listenAddress: "0.0.0.0"
 
 # ── Licence ──────────────────────────────────────────────────────────────────
 # The agents authenticate to the VelAI licence server on startup + daily. Create
@@ -311,6 +448,12 @@ externalSecrets:
   # azure/gcp/oci/vault: create the cluster-wide ClusterSecretStore (velai-<backend>). Set false on
   # a second release in the same cluster (an agent instance) so it uses the one the first created.
   createStores: true
+  # Namespaces allowed to use the chart-created ClusterSecretStores (regexes). [] = this release's
+  # namespace + the console's instance namespaces velai-{oncall,conversation,rca,remediation}-<name>.
+  storeNamespaceRegexes: []
+  # ExternalSecret / ClusterSecretStore API: "" = external-secrets.io/v1 when the cluster serves it
+  # (ESO >= 0.17), else v1beta1 (bundled ESO 0.9.20). Set it explicitly for GitOps renders.
+  apiVersion: ""
 
 # Bundled External Secrets Operator (subchart). Set false if your cluster already
 # runs ESO — the chart's SecretStore/ExternalSecret templates still apply.
@@ -319,14 +462,31 @@ eso:
 external-secrets:
   installCRDs: true
 
-# ── In-cluster Redis (orchestrator queue + console history) ──────────────────
+# ── In-cluster Redis (orchestrator queue + correlation, console history, RCA state) ──
+# Redis Stack (RediSearch + RedisJSON): the RCA agent's LangGraph checkpointer indexes with
+# RediSearch, and on plain Redis it silently falls back to in-memory state (an investigation is lost
+# when the pod restarts). Password-protected; the password is generated into <fullname>-redis-auth.
 redis:
   enabled: true
-  image: "redis:7-alpine"
+  image: "redis/redis-stack-server:7.2.0-v20"
+  # ~ = by image: redis-stack images run "redis-stack-server", any other image its own entrypoint.
+  # Set a list to override ([] = always the image's entrypoint).
+  command: ~
   port: 6379
+  auth: true
+  # Redis memory ceiling ("" = 80% of resources.limits.memory) and what happens at it: noeviction
+  # refuses new writes rather than evicting queue entries / checkpoints or being OOM-killed.
+  maxmemory: ""
+  maxmemoryPolicy: noeviction
+  existingSecret: ""                # pre-created Secret with key REDIS_PASSWORD (letters/digits only: it goes
+                                    # into redis:// URLs unescaped); empty = generated
+  # Use your own Redis instead (it MUST have the RediSearch + RedisJSON modules, e.g. Redis Stack /
+  # Redis Enterprise — most plain managed Redis offerings don't). Include the password in the URL:
+  # redis://:<password>@host:6379/0. Set redis.enabled=false with it.
+  url: ""
   resources:
-    requests: { cpu: "50m", memory: "64Mi" }
-    limits:   { cpu: "250m", memory: "256Mi" }
+    requests: { cpu: "100m", memory: "512Mi" }
+    limits:   { cpu: "500m", memory: "1Gi" }
 
 # ── In-cluster PostgreSQL (durable chat/incident history) ────────────────────
 # Provides DATABASE_URL to the console + agents. The password is auto-generated
@@ -336,6 +496,7 @@ redis:
 postgresql:
   enabled: true
   image: "postgres:16-alpine"
+  runAsUser: 70       # the image's postgres uid/gid (alpine images: 70, Debian images: 999)
   port: 5432
   database: "velai"
   username: "velai"
@@ -377,6 +538,310 @@ pullRefresh:
 consoleAccess:
   namespace: ""         # the console's namespace, e.g. velai
   serviceAccount: ""    # the console's ServiceAccount; empty = this release's ServiceAccount name
+
+# ── Workload hardening ──────────────────────────────────────────────────────
+# hardened=true applies, to the VelAI agents, MCP servers, embedding service, ingest job and Redis:
+#   * no privilege escalation, every Linux capability dropped, the RuntimeDefault seccomp profile
+#   * orchestrator / on-call / admin console: run as non-root uid 10001, a startup probe, and a
+#     5s preStop drain with a 30s grace period (their ServiceAccount token stays mounted — the
+#     licence check reads the cluster UID with it)
+#   * Redis: runs as its own non-root uid 999 instead of root
+# PostgreSQL and Qdrant are not changed. Set hardened=false to render the workloads as before.
+security:
+  hardened: true
+  # Read-only container root filesystem for the orchestrator, on-call and conversation agents
+  # (they write only to /tmp, which gets an emptyDir). Needs hardened=true.
+  readOnlyRootFilesystem: true
+
+# ── Availability and resource governance ────────────────────────────────────
+# PodDisruptionBudgets (maxUnavailable 1) for the agents with autoscaling on, so a node drain
+# can't evict every replica at once. Nothing is rendered for single-replica agents.
+podDisruptionBudget:
+  enabled: true
+
+# Namespace LimitRange (defaults for containers that set no requests/limits, and a per-container
+# ceiling) and ResourceQuota (namespace totals). Enable the LimitRange FIRST: a quota on cpu/memory
+# makes requests and limits mandatory for every pod in the namespace. Both OFF — size them for
+# your environment; a quota that is too small refuses pods at admission.
+resourceGovernance:
+  limitRange:
+    enabled: false
+    defaultRequest: { cpu: "50m", memory: "128Mi" }
+    defaultLimit:   { cpu: "1",   memory: "1Gi" }
+    max:            { cpu: "4",   memory: "8Gi" }
+  quota:
+    enabled: false
+    hard:
+      requests.cpu: "16"
+      requests.memory: "64Gi"
+      limits.cpu: "32"
+      limits.memory: "96Gi"
+      pods: "120"
+
+# ── Network isolation (NetworkPolicy) ───────────────────────────────────────
+# Default-deny ingress for the VelAI pods, then each component is opened only to its real callers:
+# PostgreSQL, Redis, Qdrant, OpenSearch, the MCP servers and the agents' internal APIs are not
+# reachable from other pods in the namespace. The public endpoints (Admin Console, alert webhook,
+# Slack) stay reachable from any source unless you narrow them below. Egress stays open
+# (DNS + anywhere) unless egress.restrict. The bundled External Secrets Operator pods are not
+# affected. Needs a CNI that enforces NetworkPolicy (Calico, Cilium, AWS VPC CNI with network
+# policy on, ...); on one that doesn't, these objects do nothing.
+networkPolicy:
+  enabled: true
+  # Optional: admit public traffic (console / webhook / Slack ports) only from these. Leave BOTH
+  # empty to allow any source. If you set them, they must match how traffic reaches the pods in
+  # your cluster — the ingress controller's namespace (e.g. "ingress-nginx", "traefik",
+  # "istio-system"), and/or the load balancer's source CIDRs for one that targets pod IPs directly
+  # (e.g. AWS ALB target-type=ip). A wrong value cuts off the console, webhooks and Slack.
+  ingressControllerNamespaces: []
+  publicIngressCidrs: []
+  # Other namespaces whose pods may reach the agents. consoleAccess.namespace (the console that
+  # manages an agent-instance release) is added automatically.
+  extraIngressNamespaces: []
+  # RCA alert webhook sources. [] (default) = the RCA port is public like the console / webhook
+  # ports above (any source, or the two lists above when set). Namespaces = only every pod of
+  # these may reach the RCA port, e.g. ["monitoring"] for Alertmanager; add the ingress controller's
+  # namespace if alerts come through an Ingress. NetworkPolicy can't filter by path: allowed
+  # sources still see RCA's unauthenticated /, /healthz, /health, /ready, /api/license/status, /metrics.
+  rcaWebhookNamespaces: []
+  # Namespace running kube-dns / CoreDNS (DNS egress is allowed explicitly).
+  dnsNamespace: "kube-system"
+  # Restricted egress only: DNS servers outside dnsNamespace, e.g. NodeLocal DNSCache's
+  # 169.254.20.10 (GKE Autopilot and clusters with node-local-dns). Harmless when unused.
+  dnsCidrs: ["169.254.20.10/32"]
+  # Node CIDRs, only for CNIs that also police kubelet -> pod traffic (probes / port-forward fail).
+  nodeCidrs: []
+  # Escape hatch: any pod in the namespace may reach any VelAI pod (rules the policies out).
+  allowIntraNamespace: false
+  # Outbound restriction. false = egress to anywhere (default). true = only DNS, pods in this
+  # namespace, the CIDRs below and the egress proxy — which makes egressProxy.allowlist the real
+  # boundary. Requires egressProxy.enabled; turn on only after running the proxy with
+  # restrict=false and finding no DENIED lines you need in its log.
+  egress:
+    restrict: false
+    # Also restrict the meeting-bot pods (per-meeting Jobs) under restrict=true. false = the bots
+    # keep direct egress: meeting media is WebRTC to run-time IPs that no allowlist can name.
+    restrictMeetingBot: false
+    # Reached directly, without the proxy: a managed database, cloud services via private endpoints,
+    # and the Kubernetes API server WHEN its endpoint is private. Narrow to your VPC / node /
+    # control-plane ranges. Add to extraCidrs: a PUBLIC API endpoint (GKE / AKS / EKS public
+    # clusters: `kubectl get endpoints kubernetes`), and the metadata / pod-identity endpoints your
+    # cloud identity uses (169.254.169.254/32 GKE Workload Identity and IMDS, 169.254.170.23/32 EKS
+    # Pod Identity). AKS Workload Identity also needs login.microsoftonline.com in the proxy allowlist.
+    # Cilium: ipBlock rules don't match the API server, nodes or the kubelet unless Cilium runs with
+    # policy-cidr-match-mode=nodes; without it restricted mode cuts off console Save & Apply, the
+    # meeting bot's Jobs, Prometheus discovery and kubelet metrics.
+    vpcCidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+    extraCidrs: []
+
+# ── Egress proxy (outbound destination allowlist) ───────────────────────────
+# An in-cluster squid forward proxy that only lets the agents reach the destinations listed below;
+# the VelAI workloads get HTTP(S)_PROXY / NO_PROXY. On its own it constrains well-behaved clients;
+# with networkPolicy.enabled + networkPolicy.egress.restrict it becomes the only route off-cluster.
+# Roll out in two steps: (1) enabled=true, restrict=false, watch the proxy log
+# (kubectl logs deploy/velai-egress-proxy) for TCP_DENIED lines and add what you need to
+# extraAllowlist; (2) then networkPolicy.egress.restrict=true. OFF by default.
+# It does not terminate TLS or cache anything — it only decides on the requested host name.
+egressProxy:
+  enabled: false
+  image: "ubuntu/squid:6.6-24.04_beta"
+  runAsUser: 13            # the squid user in that image
+  port: 3128
+  replicaCount: 2          # with restrict on this is the only way out — keep more than one
+  # A leading dot matches subdomains; no dot = that exact name.
+  allowlist:
+    - "api.guhatek.org"            # VelAI licence server (agents fail closed without it)
+    - ".slack.com"                 # incident summaries, approvals, RCA reports
+    - ".atlassian.net"             # Jira / Confluence (Atlassian Cloud)
+    - ".googleapis.com"            # Google APIs (Meet, Drive, OAuth); GCP Secret Manager
+    - "accounts.google.com"        # Google SSO for the Admin Console
+    - ".openai.azure.com"          # Azure OpenAI
+    - ".vault.azure.net"           # Azure Key Vault (secretBackend=azure)
+    - ".oraclecloud.com"           # OCI Vault (secretBackend=oci)
+    - "api.newrelic.com"           # New Relic MCP server
+    - "api.eu.newrelic.com"
+    - "gitlab.com"                 # GitLab MCP server (gitlab.com); self-hosted -> extraAllowlist
+    # Meeting bot (vexa): bot-manager passes the proxy to every bot pod, whose browser must open the
+    # incident war room. Add more hosts via extraAllowlist if the bot can't load a meeting page.
+    - "meet.google.com"            # Google Meet
+    - ".gstatic.com"               # Google Meet page assets
+    - "teams.microsoft.com"        # Microsoft Teams
+    - ".zoom.us"                   # Zoom
+    # The widest entry: Bedrock, Secrets Manager, SSM, STS — and every S3 bucket. EC2 public host
+    # names (*.compute*.amazonaws.com) are always refused by the proxy. Prefer VPC endpoints
+    # (covered by networkPolicy.egress.vpcCidrs) and remove this entry when you can.
+    - ".amazonaws.com"
+  # Your own additions: your LLM provider (e.g. api.openai.com, api.anthropic.com), a self-hosted
+  # GitLab/Jira, your OIDC issuer, a Vault address outside the cluster, ...
+  extraAllowlist: []
+  # Never proxied: in-cluster names, private ranges and the cloud metadata / pod-identity endpoints.
+  # The chart also appends every VelAI Service short name (velai-oncall, velai-otel-collector, ...),
+  # ".<namespace>" and the Kubernetes API address ($(KUBERNETES_SERVICE_HOST)) automatically.
+  noProxy: "localhost,127.0.0.1,::1,.svc,.svc.cluster.local,.cluster.local,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,169.254.169.254,169.254.170.23"
+  extraConfig: ""          # extra squid directives, appended verbatim (e.g. a parent proxy)
+  resources:
+    requests: { cpu: "50m", memory: "128Mi" }
+    limits:   { cpu: "500m", memory: "512Mi" }
+
+# ── Observability (traces, metrics, container logs) ─────────────────────────
+# An in-cluster stack in the release namespace (templates/observability.yaml):
+#   OTel Collector (gateway)  receives the agents' OTLP traces/metrics/logs
+#   OpenSearch + Dashboards   stores traces (ss4o_traces-*) and container logs (ss4o_logs-*)
+#   Prometheus + Grafana      stores metrics; Grafana ships the VelAI dashboards (folder "VelAI")
+#   otel-agent DaemonSet      per-node pod CPU/memory (kubeletstats)
+#   otel-logs DaemonSet       every container's stdout/stderr in this namespace (logs.enabled)
+# Enabling it also gives every agent and MCP server OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_SERVICE_NAME.
+# Needs cluster-admin for the install (two ClusterRoles: otel-agent, prometheus) and three PVCs.
+# Passwords (OpenSearch admin, Grafana admin) are generated into <fullname>-observability on first
+# install and kept across upgrades; read them with
+#   kubectl -n <ns> get secret velai-observability -o jsonpath='{.data.GRAFANA_ADMIN_PASSWORD}' | base64 -d
+# Reach the UIs with port-forward (no ingress needed):
+#   kubectl -n <ns> port-forward svc/velai-observability-grafana    3000:3000
+#   kubectl -n <ns> port-forward svc/velai-observability-dashboards 5601:5601   # user: admin
+# The images are public upstream images; mirror them and override the image fields if your
+# cluster can't pull from Docker Hub / ghcr.io.
+observability:
+  enabled: true
+  # The stack runs only in the release that has the Admin Console; agent-instance releases
+  # (adminConsole.enabled=false) send their telemetry to that release's collector
+  # (via consoleAccess.namespace) instead of starting a second stack. standalone=true runs the
+  # stack in a release without the console too (e.g. agents on another cluster).
+  standalone: false
+  # OTLP endpoint for a release that doesn't run the stack, when consoleAccess.namespace isn't set
+  # (e.g. http://velai-otel-collector.velai.svc.cluster.local:4318). Empty = automatic.
+  remoteEndpoint: ""
+  # Namespaces allowed to send OTLP to this collector from outside its own namespace (agent-instance
+  # releases, e.g. ["velai-rca-primary", "velai-conversation-chat"]). [] = any namespace, needed
+  # while instances are added from the console; list them to narrow it.
+  collectorClientNamespaces: []
+  # Pre-created Secret with OPENSEARCH_PASSWORD, OPENSEARCH_BASIC_AUTH (base64 "admin:<password>"),
+  # GRAFANA_ADMIN_PASSWORD, OPENSEARCH_DASHBOARDS_PASSWORD (the `kibanaserver` user Dashboards
+  # connects as), OPENSEARCH_EVENTS_PASSWORD (the `velai-events` Incident Flow user) and
+  # OPENSEARCH_COLLECTOR_PASSWORD + OPENSEARCH_COLLECTOR_BASIC_AUTH (the `velai-collector` user). Empty = the chart generates <fullname>-observability. OpenSearch loads the users
+  # from these on its FIRST start; afterwards opensearch.securitySync applies a changed password.
+  existingSecret: ""
+  opensearch:
+    image: "opensearchproject/opensearch:3.6.0"
+    dashboardsImage: "opensearchproject/opensearch-dashboards:3.6.0"
+    javaOpts: "-Xms512m -Xmx512m"
+    # Security plugin: HTTPS + an authenticated `admin` user on :9200. Set false ONLY for an
+    # unauthenticated plain-HTTP store (anything that can reach :9200 can read or delete it).
+    security:
+      enabled: true
+    # Indices the `velai-events` user (Incident Flow) may read and write.
+    eventsIndexPattern: "velai-incident-events*"
+    # On every install / upgrade, a Job creates or updates ONLY VelAI's own OpenSearch users
+    # (admin, kibanaserver, velai-events, velai-collector), roles and role mappings through the
+    # security REST API with the admin client certificate. Users, roles and mappings you add in
+    # Dashboards are never changed or removed. Without it the security index keeps whatever its
+    # FIRST start loaded: a rotated password or a new VelAI user never takes effect.
+    # With tls.existingSecret, that Secret must also hold admin.pem + admin-key.pem (else set false).
+    securitySync: true
+    # OpenSearch's own certificates (security on). Empty existingSecret = generated by the chart
+    # from a private CA into <fullname>-observability-tls (kept across upgrades). Your own Secret
+    # needs root-ca.pem, node.pem, node-key.pem, and admin.pem + admin-key.pem for securitySync
+    # (PKCS#8 or PKCS#1 PEM); set nodeDn / adminDn to the subjects of your node / admin certificates.
+    # securitySync verifies the node certificate against root-ca.pem including its hostname, so
+    # node.pem must name <fullname>-observability-opensearch (DNS SAN), as the generated one does.
+    tls:
+      existingSecret: ""
+      nodeDn: ""     # default CN=<fullname>-observability-opensearch
+      adminDn: ""    # default CN=velai-opensearch-admin
+    # Index retention (an ISM policy applied by a Job beside the release, not a Helm hook). Traces carry
+    # model prompts/completions and logs carry whatever the agents print, so agree `days` with
+    # your data-protection requirements.
+    retention:
+      enabled: true
+      days: 30
+      indexPatterns:
+        - "ss4o_traces-*"
+        - "ss4o_metrics-*"
+        - "ss4o_logs-*"
+        - "jaeger-span-*"
+        - "jaeger-service-*"
+        - "velai-incident-events*"   # Incident Flow, when it uses this OpenSearch
+      policyId: "velai-observability-retention"
+      priority: 100
+      image: "curlimages/curl:8.11.1"
+      waitAttempts: 60      # the Job waits up to 60 x 10s for OpenSearch to start (per attempt)
+      waitSeconds: 10
+      backoffLimit: 2
+    # Privileged initContainer setting vm.max_map_count. Not needed for this single-node store
+    # (discovery.type=single-node skips the check); leave off unless OpenSearch asks for it.
+    sysctlInitContainer: false
+    sysctlImage: "busybox:1.36"
+    persistence:
+      # Traces AND container logs share this volume. It can't be resized through this value
+      # after install (StatefulSet volumeClaimTemplates are immutable) — grow the PVC instead.
+      size: "20Gi"
+      storageClass: ""      # empty = cluster default
+      existingClaim: ""     # reuse a pre-provisioned PVC
+    resources:
+      requests: { cpu: "250m", memory: "1Gi" }
+      limits:   { cpu: "1",    memory: "2Gi" }
+    dashboardsResources:
+      requests: { cpu: "100m", memory: "512Mi" }
+      limits:   { cpu: "500m", memory: "1Gi" }
+  collector:
+    image: "ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.156.0"
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+    agentResources:         # otel-agent DaemonSet (per node)
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { cpu: "250m", memory: "256Mi" }
+  # Container logs: a per-node DaemonSet tails /var/log/pods/<namespace>_*/ and ships every line
+  # to OpenSearch (ss4o_logs-*, covered by retention above). It runs as uid 0 because the kubelet
+  # writes pod logs root-owned 0640 — all capabilities dropped, no privilege escalation, read-only
+  # root filesystem, read-only hostPath of /var/log/pods only. A namespace enforcing the Pod
+  # Security "baseline"/"restricted" profile rejects it: set enabled=false there. Only lines
+  # written after it starts are shipped.
+  logs:
+    enabled: true
+    # Also collect the logs of the console's agent-instance releases (namespaces
+    # velai-{oncall,conversation,rca,remediation}-<name>).
+    includeInstanceNamespaces: true
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { cpu: "250m", memory: "256Mi" }
+  prometheus:
+    image: "prom/prometheus:v2.55.1"
+    retention: "35d"
+    retentionSize: "3GB"    # whichever comes first; keep ~25% of the PVC free
+    persistence:
+      size: "4Gi"
+      storageClass: ""
+      existingClaim: ""
+    resources:
+      requests: { cpu: "100m", memory: "512Mi" }
+      limits:   { cpu: "1",    memory: "1Gi" }
+  grafana:
+    image: "grafana/grafana:11.4.0"
+    persistence:
+      size: "4Gi"
+      storageClass: ""
+      existingClaim: ""
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+  # Optional Jaeger UI over the same OpenSearch (Dashboards' Trace Analytics covers traces without it).
+  jaeger:
+    enabled: false
+    image: "jaegertracing/all-in-one:1.62.0"
+    resources:
+      requests: { cpu: "100m", memory: "256Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+  # Publish the UIs on an Ingress. OFF by default: Prometheus has no login of its own (Dashboards
+  # asks for an OpenSearch user), so expose them only behind an authenticating proxy / internal-only
+  # ingress class. TLS is required — the template refuses to render without it.
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    grafanaHost: ""         # e.g. grafana.velai.your-company.com
+    dashboardsHost: ""      # e.g. opensearch.velai.your-company.com
+    prometheusHost: ""      # e.g. prometheus.velai.your-company.com
+    tls: []                 # [{secretName: velai-obs-tls, hosts: [grafana.velai.your-company.com]}]
 
 serviceAccount:
   create: true

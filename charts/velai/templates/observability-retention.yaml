@@ -1,0 +1,199 @@
+{{- /*
+Retention for the observability OpenSearch (traces + logs).
+
+WHY THIS STORE IN PARTICULAR
+The OTel collector exports every agent span here, and the agents' instrumentation records the
+model prompt and completion on those spans. That makes this index the one place holding a
+near-complete secondary copy of everything the platform has reasoned over -- transcript
+excerpts, log lines, incident context -- and until now it had no expiry at all, so the volume
+of customer content available at that boundary only ever grew. Prometheus has its own time-based
+retention; this closes the equivalent gap for traces.
+
+HOW
+An Index State Management policy, applied by a Job (a plain Job, not a Helm hook). The policy
+carries an ism_template, which is what makes it self-maintaining: OpenSearch attaches it to any
+NEW index matching the patterns, so tomorrow's daily index is covered without anything running
+again. The Job additionally attaches the policy to indices that ALREADY exist, because
+ism_template alone does nothing for them -- without that second step retention would silently
+begin only from the day it was installed while the existing backlog stayed forever.
+
+ON FAILURE / TIMING
+Not a Helm hook on purpose: on a fresh cluster OpenSearch can take longer than Helm's hook timeout
+(PVC, a large image pulled twice, a node scale-up), and a hook that outlives it marks the whole
+release FAILED and blocks every later upgrade while OpenSearch is down. The Job runs beside the
+release instead; its name carries a hash of the policy settings and chart version, so a changed
+policy (or a new chart) creates a new Job and an unchanged one is left alone. It retries while
+OpenSearch finishes starting, then fails loudly (Job status Failed, kept for a day) rather than
+exiting 0.
+A retention control that quietly did not apply is the worst of both worlds: the data is still
+accumulating and a status table somewhere says it is not. A visible Job failure is recoverable;
+a silent one is what gets discovered during a data-subject request.
+*/ -}}
+{{- if and (include "velai.obsOn" .) .Values.observability.opensearch.retention.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $name := printf "%s-observability-retention" $fn -}}
+{{- $cm := printf "%s-observability-retention-policy" $fn -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  # "-policy": not the name the earlier hook-created ConfigMap had, so an upgrade never has to adopt
+  # an object Helm doesn't own.
+  name: {{ $cm }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+{{ include "velai.retentionConfig" . }}
+---
+{{- $spec := include "velai.retentionJobSpec" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  # Jobs are immutable: the name carries a hash of the rendered Job spec and the policy/script it
+  # mounts, so ANY change (retention values, image, tolerations, Secret name, ...) creates a new Job
+  # instead of patching an existing one (see ON FAILURE / TIMING).
+  name: {{ $name }}-{{ printf "%s%s" $spec (include "velai.retentionConfig" .) | sha256sum | trunc 8 }}
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-retention
+{{ $spec }}
+{{- end }}
+
+{{- define "velai.retentionConfig" -}}
+{{- $fn := include "velai.fullname" . -}}
+{{- $obs := .Values.observability -}}
+{{- $ret := $obs.opensearch.retention -}}
+{{- $osHost := printf "%s-observability-opensearch" $fn -}}
+{{- $osSecure := $obs.opensearch.security.enabled -}}
+{{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
+data:
+  policy.json: |
+    {
+      "policy": {
+        "description": "VelAI observability retention — delete indices older than {{ $ret.days }}d",
+        "default_state": "open",
+        "states": [
+          {
+            "name": "open",
+            "actions": [],
+            "transitions": [
+              { "state_name": "delete", "conditions": { "min_index_age": "{{ $ret.days }}d" } }
+            ]
+          },
+          {
+            "name": "delete",
+            "actions": [ { "delete": {} } ],
+            "transitions": []
+          }
+        ],
+        "ism_template": [
+          {
+            "index_patterns": {{ $ret.indexPatterns | toJson }},
+            "priority": {{ $ret.priority }}
+          }
+        ]
+      }
+    }
+  apply.sh: |
+    set -eu
+    POLICY_ID="{{ $ret.policyId }}"
+    BASE="{{ $osUrl }}"
+    # -k: the single-node bootstrap provisions a self-signed certificate, the same reason the
+    # collector sets insecure_skip_verify. This is an in-cluster call to the ClusterIP Service.
+    CURL="curl -sS -k --max-time 20"
+    {{- if $osSecure }}
+    CURL="$CURL -H \"Authorization: Basic $OPENSEARCH_BASIC_AUTH\""
+    {{- end }}
+
+    # 1. Wait for the cluster. The Job can start before OpenSearch is serving.
+    echo "waiting for $BASE ..."
+    ready=0
+    for i in $(seq 1 {{ $ret.waitAttempts }}); do
+      if eval "$CURL -o /dev/null -w '%{http_code}' \"$BASE/_cluster/health\"" | grep -qE '^(200|401)$'; then
+        ready=1; echo "opensearch reachable after ${i} attempt(s)"; break
+      fi
+      sleep {{ $ret.waitSeconds }}
+    done
+    if [ "$ready" -ne 1 ]; then
+      echo "ERROR: opensearch not reachable; retention policy NOT applied" >&2
+      exit 1
+    fi
+
+    # 2. Create or update the policy. PUT without a sequence number is rejected once the policy
+    #    exists, so an existing policy is updated through its current seq_no/primary_term.
+    existing=$(eval "$CURL \"$BASE/_plugins/_ism/policies/$POLICY_ID\"" || true)
+    # Tolerate whitespace after the colon. OpenSearch answers compactly, but a proxy or a
+    # future version pretty-printing the response would otherwise make this silently fail to
+    # find the sequence number, fall through to the create path, and be rejected as a version
+    # conflict on every upgrade after the first.
+    seq=$(echo "$existing" | sed -n 's/.*"_seq_no"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+    pterm=$(echo "$existing" | sed -n 's/.*"_primary_term"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+    if [ -n "$seq" ] && [ -n "$pterm" ]; then
+      url="$BASE/_plugins/_ism/policies/$POLICY_ID?if_seq_no=$seq&if_primary_term=$pterm"
+      echo "updating existing policy $POLICY_ID (seq_no=$seq)"
+    else
+      url="$BASE/_plugins/_ism/policies/$POLICY_ID"
+      echo "creating policy $POLICY_ID"
+    fi
+    eval "$CURL -X PUT \"$url\" -H 'Content-Type: application/json' -d @/policy/policy.json" \
+      | grep -q '"_id"' || { echo "ERROR: failed to write policy" >&2; exit 1; }
+
+    # 3. Attach to indices that already exist. ism_template only covers indices created AFTER
+    #    the policy, so without this the existing backlog would never expire. A failure here is
+    #    tolerated: "no matching indices" on a fresh install is the normal case, not an error.
+    for pattern in {{ range $ret.indexPatterns }}{{ . | quote }} {{ end }}; do
+      echo "attaching policy to existing indices matching $pattern"
+      eval "$CURL -X POST \"$BASE/_plugins/_ism/add/$pattern\" \
+        -H 'Content-Type: application/json' -d '{\"policy_id\":\"'\"$POLICY_ID\"'\"}'" || true
+    done
+    echo "retention applied: indices matching the configured patterns are deleted after {{ $ret.days }}d"
+{{- end -}}
+
+{{- define "velai.retentionJobSpec" -}}
+{{- $fn := include "velai.fullname" . -}}
+{{- $obs := .Values.observability -}}
+{{- $ret := $obs.opensearch.retention -}}
+{{- $osSecure := $obs.opensearch.security.enabled -}}
+{{- $cm := printf "%s-observability-retention-policy" $fn -}}
+spec:
+  backoffLimit: {{ $ret.backoffLimit }}
+  # No ttlSecondsAfterFinished: a TTL-deleted Job reappears as "Missing" in ArgoCD / Flux and is
+  # recreated on every sync. The finished Job stays until its name changes, when Helm removes it.
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: observability-retention
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      containers:
+        - name: apply
+          image: {{ $ret.image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- include "velai.obsContainerSecurityContext" . | nindent 12 }}
+          command: ["sh", "/policy/apply.sh"]
+          {{- if $osSecure }}
+          env:
+            - name: OPENSEARCH_BASIC_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "velai.obsSecretName" . }}
+                  key: OPENSEARCH_BASIC_AUTH
+          {{- end }}
+          volumeMounts:
+            - name: policy
+              mountPath: /policy
+          resources:
+            requests: { cpu: "20m", memory: "32Mi" }
+            limits: { cpu: "200m", memory: "128Mi" }
+      volumes:
+        - name: policy
+          configMap:
+            name: {{ $cm }}
+{{- end -}}

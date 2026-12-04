@@ -77,11 +77,25 @@ spec:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: postgresql
     spec:
+      automountServiceAccountToken: false
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- if .Values.security.hardened }}
+      # Runs as the image's own postgres user (uid/gid 70 in postgres:*-alpine; set
+      # postgresql.runAsUser for a Debian-based image, which uses 999). fsGroup makes the data volume
+      # writable for it; PGDATA is a sub-directory, so initdb never needs to chown the mount point.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.postgresql.runAsUser | default 70 }}
+        runAsGroup: {{ .Values.postgresql.runAsUser | default 70 }}
+        fsGroup: {{ .Values.postgresql.runAsUser | default 70 }}
+        seccompProfile:
+          type: RuntimeDefault
+      {{- end }}
       containers:
         - name: postgresql
           image: {{ .Values.postgresql.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.postgresql.port }}
           env:

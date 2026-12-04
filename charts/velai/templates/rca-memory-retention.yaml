@@ -1,0 +1,99 @@
+{{- /*
+Expiry for the RCA memory store in Qdrant (rca.memoryRetention, on when rca is enabled).
+
+Stored investigations and postmortems carry war-room / transcript excerpts, so without this they
+stay in Qdrant forever and the volume only grows. A daily job runs the RCA agent's own retention
+module (same image) and deletes points whose `stored_at` (written by the agent at upsert time) is
+older than `days`.
+Points written before `stored_at` existed have no trustworthy age and are KEPT unless
+purgeUndated=true — an explicit, irreversible operator decision.
+Needs an rca-agent image that ships the retention module (VelAI releases from 2026-09 on); with an
+older image the job fails and deletes nothing.
+Try it without deleting anything first:
+  kubectl -n <ns> create job --from=cronjob/<fullname>-rca-memory-retention retention-dryrun
+  kubectl -n <ns> set env job/retention-dryrun RETENTION_DRY_RUN=true   # or set dryRun=true
+*/ -}}
+{{- if and (.Values.rca | default dict).enabled (.Values.rca.memoryRetention | default dict).enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $ret := .Values.rca.memoryRetention -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fn }}-rca-memory-retention
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: rca-memory-retention
+spec:
+  schedule: {{ $ret.schedule | quote }}
+  suspend: {{ $ret.suspend }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  # Kept: a failed retention run is the one whose log you need — the data it didn't delete is still there.
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ .Release.Name }}
+            app.kubernetes.io/component: rca-memory-retention
+        spec:
+          restartPolicy: Never
+          # Talks to Qdrant only; makes no Kubernetes API calls.
+          automountServiceAccountToken: false
+          {{- include "velai.imagePullSecrets" . | nindent 10 }}
+          {{- with .Values.nodeSelector }}
+          nodeSelector: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000        # the rca image runs as appuser (uid 1000)
+            runAsGroup: 1000
+          containers:
+            - name: retention
+              image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.rca.image) | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 14 }}{{- end }}
+              {{- if .Values.rca.protected.enabled }}
+              # Protected build: the module is sealed like the rest, so it runs through the loader.
+              command: ["python", "/app/loader.py"]
+              {{- else }}
+              command: ["python", "-m", "rca.retention"]
+              {{- end }}
+              env:
+                {{- include "velai.licenseEnv" . | nindent 16 }}
+                {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 16 }}{{- end }}
+                {{- include "velai.protectEnv" (dict "p" .Values.rca.protected) | nindent 16 }}
+                {{- if .Values.rca.protected.enabled }}
+                - name: VELAI_PROTECT_ENTRY
+                  value: /app/module_entry.py
+                - name: VELAI_PROTECT_MODULE
+                  value: rca.retention
+                {{- end }}
+                - name: RETENTION_DAYS
+                  value: {{ $ret.days | quote }}
+                - name: RETENTION_DRY_RUN
+                  value: {{ $ret.dryRun | quote }}
+                - name: RETENTION_PURGE_UNDATED
+                  value: {{ $ret.purgeUndated | quote }}
+                - name: QDRANT_URL
+                  value: "http://{{ $fn }}-qdrant:{{ .Values.qdrant.port }}"
+                {{- include "velai.agentKeyEnv" (dict "root" . "key" "QDRANT_API_KEY") | nindent 16 }}
+              envFrom:
+                # Licence bundle: the protected loader needs the tenant key to unseal the module.
+                - secretRef:
+                    name: {{ .Values.license.existingSecret | quote }}
+                    optional: true
+              resources:
+                requests: { cpu: "50m", memory: "128Mi" }
+                limits:   { cpu: "500m", memory: "512Mi" }
+              {{- include "velai.protectMount" (dict "p" .Values.rca.protected) | nindent 14 }}
+          {{- include "velai.protectVolume" (dict "p" .Values.rca.protected) | nindent 10 }}
+          {{- with .Values.tolerations }}
+          tolerations: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.affinity }}
+          affinity: {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

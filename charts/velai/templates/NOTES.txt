@@ -1,11 +1,41 @@
 VelAI is installing into namespace "{{ .Release.Namespace }}".
 
 Components:
-{{- if .Values.adminConsole.enabled }}  ✓ Admin Console{{- end }}
-{{- if .Values.orchestrator.enabled }}  ✓ Orchestrator{{- end }}
-{{- if .Values.oncall.enabled }}  ✓ On-call agent{{- end }}
-{{- if .Values.redis.enabled }}  ✓ Redis{{- end }}
-{{- if .Values.postgresql.enabled }}  ✓ PostgreSQL{{- end }}
+{{- if .Values.adminConsole.enabled }}
+  ✓ Admin Console
+{{- end }}
+{{- if .Values.orchestrator.enabled }}
+  ✓ Orchestrator
+{{- end }}
+{{- if .Values.oncall.enabled }}
+  ✓ On-call agent
+{{- end }}
+{{- if (.Values.conversation | default dict).enabled }}
+  ✓ Conversation agent
+{{- end }}
+{{- if (.Values.rca | default dict).enabled }}
+  ✓ RCA agent + Qdrant
+{{- end }}
+{{- if (.Values.remediation | default dict).enabled }}
+  ✓ Remediation agent
+{{- end }}
+{{- range $m := list "kubernetes" "prometheus" "newrelic" "opensearch" "gitlab" }}
+{{- if (index $.Values.mcp $m).enabled }}
+  ✓ MCP server: {{ $m }}
+{{- end }}
+{{- end }}
+{{- if include "velai.redisDeployed" . }}
+  ✓ Redis
+{{- end }}
+{{- if and .Values.oncall.enabled .Values.vexa.enabled }}
+  ✓ Meeting bot + live transcript (Vexa)
+{{- end }}
+{{- if .Values.postgresql.enabled }}
+  ✓ PostgreSQL
+{{- end }}
+{{- if (include "velai.obsOn" .) }}
+  ✓ Observability (OTel Collector, OpenSearch, Prometheus, Grafana{{ if .Values.observability.logs.enabled }}, container logs{{ end }})
+{{- end }}
 
 1) Confirm the required Secrets exist (the agents fail closed without a valid licence):
    - {{ .Values.license.existingSecret }}  (licence bundle: VELAI_TENANT_SLUG / URL / KEY / CA)
@@ -23,6 +53,38 @@ Components:
 {{- else }}
    kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "velai.fullname" . }}-admin-console {{ .Values.adminConsole.port }}:{{ .Values.adminConsole.port }}
    then browse http://localhost:{{ .Values.adminConsole.port }}
+{{- end }}
+{{- end }}
+
+{{- if (include "velai.obsOn" .) }}
+{{- $fn := include "velai.fullname" . }}
+4) Observability UIs (passwords in Secret {{ include "velai.obsSecretName" . }}):
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $fn }}-observability-grafana 3000:3000      # Grafana (admin / GRAFANA_ADMIN_PASSWORD)
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ $fn }}-observability-dashboards 5601:5601   # OpenSearch Dashboards (admin / OPENSEARCH_PASSWORD)
+   Logs: in OpenSearch Dashboards create index pattern ss4o_logs-* and open Discover.
+{{- end }}
+
+{{- $warn := list }}
+{{- if and (.Values.rca | default dict).enabled (not (include "velai.mcpEnabled" .)) }}
+{{- $warn = append $warn "rca is enabled but no MCP server is (mcp.<name>.enabled): the RCA agent has no tools to query your metrics/logs/cluster." }}
+{{- end }}
+{{- if and (or .Values.conversation.enabled .Values.rca.enabled .Values.remediation.enabled) (not .Values.externalSecrets.enabled) (not .Values.agentConfig.existingSecret) }}
+{{- $warn = append $warn "licensed agents are enabled but externalSecrets.enabled=false and no agentConfig.existingSecret: they receive no configuration (LLM keys, Slack, ...)." }}
+{{- end }}
+{{- if and .Values.oncall.enabled .Values.vexa.enabled (not .Values.externalSecrets.enabled) }}
+{{- $warn = append $warn "the meeting bot is on but externalSecrets.enabled=false: whisperlive runs on its built-in defaults and won't receive transcription settings saved in the Admin Console." }}
+{{- end }}
+{{- if and .Values.orchestrator.enabled (.Values.orchestrator.autoscaling | default dict).enabled (not (include "velai.hpaOn" (dict "root" $ "agent" "orchestrator"))) }}
+{{- $warn = append $warn "orchestrator.autoscaling is on but there is no Redis (redis.enabled / redis.url): the orchestrator runs ONE fixed replica, because several replicas share alert correlation through Redis." }}
+{{- end }}
+{{- if and (include "velai.offlineRender" .) (include "velai.generatedSecrets" .) }}
+{{- $warn = append $warn (printf "rendered without cluster access (helm template / ArgoCD / Flux): generated passwords and tokens get NEW values on every render, which breaks logins. For GitOps pre-create and set: %s. See README \"GitOps\"." (include "velai.generatedSecrets" .)) }}
+{{- end }}
+{{- if $warn }}
+
+WARNINGS:
+{{- range $warn }}
+   ! {{ . }}
 {{- end }}
 {{- end }}
 
