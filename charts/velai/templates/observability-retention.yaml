@@ -31,16 +31,14 @@ a silent one is what gets discovered during a data-subject request.
 */ -}}
 {{- if and (include "velai.obsOn" .) .Values.observability.opensearch.retention.enabled }}
 {{- $fn := include "velai.fullname" . -}}
-{{- $obs := .Values.observability -}}
-{{- $ret := $obs.opensearch.retention -}}
-{{- $osHost := printf "%s-observability-opensearch" $fn -}}
-{{- $osSecure := $obs.opensearch.security.enabled -}}
-{{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
 {{- $name := printf "%s-observability-retention" $fn -}}
+{{- $cm := printf "%s-observability-retention-policy" $fn -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $name }}
+  # "-policy": not the name the earlier hook-created ConfigMap had, so an upgrade never has to adopt
+  # an object Helm doesn't own.
+  name: {{ $cm }}
   labels:
     {{- include "velai.labels" . | nindent 4 }}
 {{ include "velai.retentionConfig" . }}
@@ -153,13 +151,12 @@ data:
 {{- $fn := include "velai.fullname" . -}}
 {{- $obs := .Values.observability -}}
 {{- $ret := $obs.opensearch.retention -}}
-{{- $osHost := printf "%s-observability-opensearch" $fn -}}
 {{- $osSecure := $obs.opensearch.security.enabled -}}
-{{- $osUrl := printf "%s://%s:9200" (ternary "https" "http" $osSecure) $osHost -}}
-{{- $name := printf "%s-observability-retention" $fn -}}
+{{- $cm := printf "%s-observability-retention-policy" $fn -}}
 spec:
   backoffLimit: {{ $ret.backoffLimit }}
-  ttlSecondsAfterFinished: 86400   # keep a failed run visible for a day
+  # No ttlSecondsAfterFinished: a TTL-deleted Job reappears as "Missing" in ArgoCD / Flux and is
+  # recreated on every sync. The finished Job stays until its name changes, when Helm removes it.
   template:
     metadata:
       labels:
@@ -198,5 +195,5 @@ spec:
       volumes:
         - name: policy
           configMap:
-            name: {{ $name }}
+            name: {{ $cm }}
 {{- end -}}

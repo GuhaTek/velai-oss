@@ -90,9 +90,13 @@ spec:
     - to:
         - ipBlock: { cidr: {{ . | quote }} }
     {{- end }}
-{{- if and .Values.oncall.enabled .Values.vexa.enabled }}
+{{- if and .Values.oncall.enabled .Values.vexa.enabled $np.egress.restrictMeetingBot }}
 ---
-# ── Meeting-bot pods: the same restricted egress ────────────────────────────────
+# ── Meeting-bot pods: the same restricted egress (networkPolicy.egress.restrictMeetingBot) ──────
+# OFF by default: a meeting's audio/video is WebRTC — UDP (or TURN over TCP) to IP addresses the
+# meeting service picks at run time, which neither the proxy's name allowlist nor fixed CIDRs can
+# cover. Restricted, the bot joins but captures no audio. Turn it on only if your meeting service
+# relays media through hosts you can list in egress.extraCidrs.
 # bot-manager creates one Job per meeting; its pods carry app.kubernetes.io/name: vexa-bot but no
 # component label, so the policy above doesn't select them. Without this they would bypass the
 # restriction and reach the internet directly instead of through the proxy.

@@ -6,7 +6,6 @@ drains entirely. maxUnavailable 1 keeps the rest serving during a drain or clust
 {{- if .Values.podDisruptionBudget.enabled }}
 {{- $fn := include "velai.fullname" . -}}
 {{- range $agent := list "orchestrator" "conversation" }}
-{{- $cfg := index $.Values $agent }}
 {{- if include "velai.hpaOn" (dict "root" $ "agent" $agent) }}
 ---
 apiVersion: policy/v1

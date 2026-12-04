@@ -613,6 +613,9 @@ networkPolicy:
   # restrict=false and finding no DENIED lines you need in its log.
   egress:
     restrict: false
+    # Also restrict the meeting-bot pods (per-meeting Jobs) under restrict=true. false = the bots
+    # keep direct egress: meeting media is WebRTC to run-time IPs that no allowlist can name.
+    restrictMeetingBot: false
     # Reached directly, without the proxy: a managed database, cloud services via private endpoints,
     # and the Kubernetes API server WHEN its endpoint is private. Narrow to your VPC / node /
     # control-plane ranges. Add to extraCidrs: a PUBLIC API endpoint (GKE / AKS / EKS public

@@ -297,9 +297,12 @@ redis://{{ include "velai.fullname" . }}-redis:{{ .Values.redis.port }}
 
 {{/* "true" when rendered without cluster access (helm template, ArgoCD, Flux, client dry-run):
      `lookup` then returns nothing, so the generated Secrets below can't find their previous values
-     and get NEW random ones on every render. kube-system always exists in a real cluster. */}}
+     and get NEW random ones on every render. Probes a NAMESPACED object (the kube-root-ca.crt ConfigMap
+     Kubernetes puts in every namespace), so an installer with only namespace rights isn't refused.
+     A brand-new namespace created by --create-namespace may not have it yet: then only a spurious
+     NOTES warning is shown. */}}
 {{- define "velai.offlineRender" -}}
-{{- if not (lookup "v1" "Namespace" "" "kube-system") -}}true{{- end -}}
+{{- if not (lookup "v1" "ConfigMap" .Release.Namespace "kube-root-ca.crt") -}}true{{- end -}}
 {{- end -}}
 
 {{/* The Secrets this release would GENERATE (random on first install, read back with `lookup` on
@@ -590,18 +593,22 @@ lifecycle:
        (velai-oncall:8080, velai-otel-collector:4318, ...), which the .svc/.cluster.local suffixes in
        egressProxy.noProxy don't match, and httpx ignores CIDR entries — so without these names the
        calls go to squid and are denied. Every Service this chart can create is listed (harmless
-       when not deployed), plus the release and console namespaces for <svc>.<namespace> names. */}}
+       when not deployed), also as <svc>.<release namespace> and <svc>.<console namespace>. */}}
 {{- $fn := include "velai.fullname" $root -}}
 {{- $names := list -}}
+{{- $nss := list $root.Release.Namespace -}}
+{{- with ($root.Values.consoleAccess | default dict).namespace }}{{- $nss = append $nss . -}}{{- end }}
 {{- range list "orchestrator" "oncall" "conversation" "rca-agent" "remediation" "embedding" "qdrant" "redis" "postgresql" "admin-console" "egress-proxy" "mcp-kubernetes" "mcp-prometheus" "mcp-newrelic" "mcp-opensearch" "mcp-gitlab" "otel-collector" "observability-opensearch" "observability-prometheus" "observability-grafana" "observability-dashboards" "observability-jaeger" "transcription-collector" "whisperlive" "vexa-bot-manager" }}
-{{- $names = append $names (printf "%s-%s" $fn .) -}}
+{{- $svc := printf "%s-%s" $fn . -}}
+{{- $names = append $names $svc -}}
+{{- /* <svc>.<namespace> short form, listed per service: a bare ".<namespace>" suffix would also
+       bypass the proxy for any internet host under a TLD of that name (a namespace called "dev"). */ -}}
+{{- range $ns := $nss }}{{- $names = append $names (printf "%s.%s" $svc $ns) -}}{{- end }}
 {{- end }}
-{{- $names = append $names (printf ".%s" $root.Release.Namespace) -}}
 {{- /* The Kubernetes API by IP (console Save & Apply / status / pull refresh, every agent's licence
        check): httpx ignores the CIDR entries, so the address itself must be listed. Expanded by the
        kubelet from the service environment. */ -}}
 {{- $names = append $names "$(KUBERNETES_SERVICE_HOST)" -}}
-{{- with ($root.Values.consoleAccess | default dict).namespace }}{{- $names = append $names (printf ".%s" .) -}}{{- end }}
 {{- $noProxy := join "," (compact (concat (list $root.Values.egressProxy.noProxy) (uniq $names))) -}}
 {{- range list "NO_PROXY" "no_proxy" }}
 - name: {{ . }}
@@ -746,7 +753,6 @@ template:
 {{- define "velai.consoleDatabaseEnv" -}}
 {{- if and .Values.externalSecrets.enabled .Values.secretBackend (include "velai.consoleDbOn" .) }}
 {{- $fn := include "velai.fullname" . -}}
-{{- $b := .Values.secretBackend -}}
 - name: DATABASE_URL
   valueFrom:
     secretKeyRef:
