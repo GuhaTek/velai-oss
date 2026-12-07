@@ -224,6 +224,43 @@ whisperlive and feeds the transcript into the incident summaries.
 `vexa.whisperLive.nodeSelector` / `tolerations` / `affinity` if you use a dedicated node pool. The bot needs
 outbound access to the meeting provider. Set `vexa.enabled=false` for a text-only on-call agent.
 
+The bot leaves after 2 hours of meeting (`vexa.botManager.maxActiveMs`). If you raise it, raise
+`vexa.botManager.jobActiveDeadlineSeconds` too, or Kubernetes stops the bot before it saves the transcript.
+
+### Signed-in bot (optional)
+
+Google Meet refuses most guest bots at "Ask to join". With `vexa.botManager.authenticated=true` every bot
+joins as one Google account. The account's browser session lives in an in-cluster SeaweedFS S3 store
+(`vexa.sessionStore`, Apache-2.0). Bots only read it. A CronJob refreshes it every 6 hours. It needs a bot
+image with the session refresher (VELAI-38 or later).
+
+1. Create the Secret. It has six keys, each 16 to 128 characters of `[A-Za-z0-9/+=._-]`:
+
+   ```sh
+   kubectl -n <ns> create secret generic <secret-name> \
+     --from-literal=adminAccessKey="$(openssl rand -hex 20)" --from-literal=adminSecretKey="$(openssl rand -hex 20)" \
+     --from-literal=rwAccessKey="$(openssl rand -hex 20)"    --from-literal=rwSecretKey="$(openssl rand -hex 20)" \
+     --from-literal=roAccessKey="$(openssl rand -hex 20)"    --from-literal=roSecretKey="$(openssl rand -hex 20)"
+   ```
+
+2. Install with `vexa.sessionStore.enabled=true`, `vexa.sessionStore.existingSecret=<secret-name>` and
+   `vexa.botManager.authenticated=true`. Use an encrypted `vexa.sessionStore.storageClass`: the volume holds
+   a live Google session.
+3. Sign in once. The provision CronJob is suspended; start it by hand and sign in through a port-forward:
+
+   ```sh
+   kubectl -n <ns> create job --from=cronjob/<release>-vexa-session-provision vexa-session-provision-$(date +%s)
+   kubectl -n <ns> port-forward pod/<that Job's pod> 9222:9222
+   # In local Chrome: chrome://inspect → Configure → localhost:9222 → inspect the page → sign in.
+   ```
+
+The DevTools port listens on 127.0.0.1 in the pod, so only a port-forward reaches it. Until the first
+sign-in, bot starts fail with `503 auth_session_missing`. If the bundled Redis restarts, it loses the
+pointer to the current session; the next refresh restores it, or start one at once with
+`kubectl create job --from=cronjob/<release>-vexa-session-refresher <name>`. With
+`networkPolicy.egress.restrict=true` the refresher reaches Google through the egress proxy; that path is not
+yet tested.
+
 ## 7. Observability (traces, metrics, container logs)
 
 On by default (`observability.enabled: true`). The chart runs an in-cluster stack in the release

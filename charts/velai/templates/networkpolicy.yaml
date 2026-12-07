@@ -397,7 +397,8 @@ spec:
 {{- if include "velai.redisDeployed" . }}
 ---
 # ── Redis <- its clients ────────────────────────────────────────────────────────
-# orchestrator (queue), on-call, admin console (chat history), RCA (DB 1), remediation + ingest.
+# orchestrator (queue), on-call, admin console (chat history), RCA (DB 1), remediation + ingest,
+# the Vexa stack, and the session refresher/provision pods (signed-in bots: the session pointer).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -416,7 +417,7 @@ spec:
               - key: app.kubernetes.io/component
                 operator: In
                 values: [orchestrator, oncall, conversation, admin-console, rca-agent, remediation, remediation-ingest,
-                         vexa-bot-manager, whisperlive, transcription-collector]
+                         vexa-bot-manager, whisperlive, transcription-collector, vexa-session-refresher]
         # Meeting-bot pods (created by vexa-bot-manager, not by this chart).
         - podSelector:
             matchLabels:
@@ -474,6 +475,33 @@ spec:
               app.kubernetes.io/name: vexa-bot
       ports:
         - { protocol: TCP, port: {{ .Values.vexa.port }} }
+{{- if ($.Values.vexa.sessionStore | default dict).enabled }}
+---
+# ── Vexa session store <- bot pods (read-only identity), refresher/provision pods, bucket init ──
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fn }}-allow-vexa-session-store
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: vexa-session-store
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [vexa-session-refresher, vexa-session-store-init]
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: vexa-bot
+      ports:
+        - { protocol: TCP, port: 8333 }
+{{- end }}
 ---
 # ── Vexa: bot phase callbacks -> on-call (token-checked by on-call) ─────────────
 apiVersion: networking.k8s.io/v1

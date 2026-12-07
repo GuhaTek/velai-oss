@@ -641,7 +641,7 @@ lifecycle:
 {{- $names := list -}}
 {{- $nss := list $root.Release.Namespace -}}
 {{- with ($root.Values.consoleAccess | default dict).namespace }}{{- $nss = append $nss . -}}{{- end }}
-{{- range list "orchestrator" "oncall" "conversation" "rca-agent" "remediation" "embedding" "qdrant" "redis" "postgresql" "admin-console" "egress-proxy" "mcp-kubernetes" "mcp-prometheus" "mcp-newrelic" "mcp-opensearch" "mcp-gitlab" "otel-collector" "observability-opensearch" "observability-prometheus" "observability-grafana" "observability-dashboards" "observability-jaeger" "transcription-collector" "whisperlive" "vexa-bot-manager" }}
+{{- range list "orchestrator" "oncall" "conversation" "rca-agent" "remediation" "embedding" "qdrant" "redis" "postgresql" "admin-console" "egress-proxy" "mcp-kubernetes" "mcp-prometheus" "mcp-newrelic" "mcp-opensearch" "mcp-gitlab" "otel-collector" "observability-opensearch" "observability-prometheus" "observability-grafana" "observability-dashboards" "observability-jaeger" "transcription-collector" "whisperlive" "vexa-bot-manager" "vexa-session-store" }}
 {{- $svc := printf "%s-%s" $fn . -}}
 {{- $names = append $names $svc -}}
 {{- /* <svc>.<namespace> short form, listed per service: a bare ".<namespace>" suffix would also

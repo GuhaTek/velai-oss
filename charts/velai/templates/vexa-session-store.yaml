@@ -1,0 +1,417 @@
+{{- /*
+Signed-in meeting bot: the Google session store (vexa.sessionStore.enabled, default false).
+
+  session store (SeaweedFS, in-cluster)  holds immutable profile generations under
+                                         userdata/<account>/gen-<UTC ts>/{browser-data/,COMPLETE}
+  Redis pointer <pointerKey>             names the generation bots restore
+  bot Jobs                               "bots" identity, READ-ONLY: restore onto their own emptyDir
+  vexa-session-refresher (CronJob)       "refresher" identity, read-write: the only writer
+                                         (vexa-session-refresher.mjs, shipped in the bot image)
+  vexa-session-provision (CronJob)       suspended; run by hand for the first sign-in or after a sign-out
+  bucket-init (hook Job)                 "admin" identity: creates the bucket, nothing else uses it
+
+Needs a bot image that has the refresher (VELAI-38 or later). SeaweedFS is Apache-2.0.
+Credentials come from an operator-created Secret (vexa.sessionStore.existingSecret), never from
+values: adminAccessKey, adminSecretKey, rwAccessKey, rwSecretKey, roAccessKey, roSecretKey. An init
+container renders them into the S3 identities file on a memory-backed emptyDir; they never reach a
+ConfigMap or the pod spec.
+*/ -}}
+{{- $v := .Values.vexa | default dict -}}
+{{- $ss := $v.sessionStore | default dict -}}
+{{- if and .Values.oncall.enabled $v.enabled $ss.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $secret := required "vexa.sessionStore.existingSecret is required: an operator-created Secret with adminAccessKey, adminSecretKey, rwAccessKey, rwSecretKey, roAccessKey, roSecretKey" $ss.existingSecret -}}
+{{- $image := required "vexa.sessionStore.image is required (SeaweedFS server image)" $ss.image -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" ($ss.account | toString)) }}
+{{- fail "vexa.sessionStore.account must be a short lowercase slug (a-z, 0-9, -), not an e-mail address" }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$" ($ss.bucket | toString)) }}
+{{- fail "vexa.sessionStore.bucket must be a lowercase S3 bucket name (a-z, 0-9, -; 3-63 chars)" }}
+{{- end }}
+{{- $endpoint := include "velai.vexaSessionEndpoint" . -}}
+{{- $botImage := include "velai.vexaImage" (dict "root" $ "image" $v.botManager.botImage) -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fn }}-vexa-session-store
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-session-store
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $ss.storageClass }}
+  # Must be an ENCRYPTED class: the volume holds a live Google session.
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $ss.size | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-vexa-session-store
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-session-store
+spec:
+  replicas: 1
+  # RWO volume: the old pod must release it before the new one starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: vexa-session-store
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: vexa-session-store
+    spec:
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      # The image runs as root by default; nothing in `weed server` needs it.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      initContainers:
+        # Renders the S3 identities file from the Secret. No `set -x`: the values are credentials.
+        - name: s3-config
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" true) | trim) }}{{- . | nindent 10 }}{{- end }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              umask 077
+              for v in ADMIN_AK ADMIN_SK RW_AK RW_SK RO_AK RO_SK; do
+                eval "val=\${$v}"
+                # Also keeps every value JSON-safe: the file below is built by string substitution.
+                case "$val" in *[!A-Za-z0-9/+=._-]*) val= ;; esac
+                if [ "${#val}" -lt 16 ] || [ "${#val}" -gt 128 ]; then
+                  echo "$v in the session-store Secret must be 16-128 chars of [A-Za-z0-9/+=._-]"; exit 1
+                fi
+              done
+              cat > /config/s3.json <<EOF
+              {"identities": [
+                {"name": "admin", "credentials": [{"accessKey": "$ADMIN_AK", "secretKey": "$ADMIN_SK"}],
+                 "actions": ["Admin", "Read", "List", "Write"]},
+                {"name": "refresher", "credentials": [{"accessKey": "$RW_AK", "secretKey": "$RW_SK"}],
+                 "actions": ["Read:$BUCKET", "Write:$BUCKET", "List:$BUCKET"]},
+                {"name": "bots", "credentials": [{"accessKey": "$RO_AK", "secretKey": "$RO_SK"}],
+                 "actions": ["Read:$BUCKET", "List:$BUCKET"]}
+              ]}
+              EOF
+              echo "s3 identities written: admin, refresher (rw), bots (ro)"
+          env:
+            - name: BUCKET
+              value: {{ $ss.bucket | quote }}
+            - name: ADMIN_AK
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: adminAccessKey } }
+            - name: ADMIN_SK
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: adminSecretKey } }
+            - name: RW_AK
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: rwAccessKey } }
+            - name: RW_SK
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: rwSecretKey } }
+            - name: RO_AK
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: roAccessKey } }
+            - name: RO_SK
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: roSecretKey } }
+          volumeMounts:
+            - name: s3-config
+              mountPath: /config
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: { cpu: "10m", memory: "16Mi" }
+            limits: { cpu: "100m", memory: "64Mi" }
+      containers:
+        - name: seaweedfs
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" true) | trim) }}{{- . | nindent 10 }}{{- end }}
+          command: ["/usr/bin/weed"]
+          # Master, volume and filer listen on loopback only; S3 (8333) is the one port on the pod
+          # IP. The Iceberg and Lance listeners are off. Writes only /data (the PVC) and /tmp.
+          args:
+            - server
+            - -dir=/data
+            - -ip=127.0.0.1
+            - -ip.bind=127.0.0.1
+            - -s3
+            - -s3.port=8333
+            - -s3.ip.bind=0.0.0.0
+            - -s3.port.iceberg=0
+            - -s3.port.lance=0
+            - -s3.config=/config/s3.json
+            # Chunks are encrypted on the volume files. The keys sit in the filer metadata on the
+            # SAME PVC, so this does not replace an encrypted storageClass.
+            - -s3.encryptVolumeData
+            - -master.volumeSizeLimitMB={{ $ss.volumeSizeLimitMB }}
+            - -volume.max={{ $ss.maxVolumes }}
+          ports:
+            - containerPort: 8333
+              name: s3
+          readinessProbe:
+            httpGet: { path: /readyz, port: 8333 }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8333 }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: s3-config
+              mountPath: /config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          resources: {{- toYaml $ss.resources | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $fn }}-vexa-session-store
+        - name: s3-config
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-vexa-session-store
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: vexa-session-store
+  ports:
+    - port: 8333
+      targetPort: 8333
+      name: s3
+---
+# ── Bucket. Idempotent. Uses the aws CLI the bot image already ships, so no extra image. ──
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $fn }}-vexa-session-store-init
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-session-store-init
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: vexa-session-store-init
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: init
+          image: {{ $botImage | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" true) | trim) }}{{- . | nindent 10 }}{{- end }}
+          env:
+            {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
+            - name: HOME
+              value: /tmp
+            - name: ENDPOINT
+              value: {{ $endpoint | quote }}
+            - name: BUCKET
+              value: {{ $ss.bucket | quote }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: adminAccessKey } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: adminSecretKey } }
+            - name: AWS_DEFAULT_REGION
+              value: us-east-1
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            - name: AWS_REQUEST_CHECKSUM_CALCULATION
+              value: when_required
+            - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+              value: when_required
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              i=0
+              until aws s3api list-buckets --endpoint-url "$ENDPOINT" >/dev/null 2>&1; do
+                i=$((i+1)); [ "$i" -ge 60 ] && { echo "session store not reachable"; exit 1; }; sleep 5
+              done
+              if aws s3api head-bucket --bucket "$BUCKET" --endpoint-url "$ENDPOINT" >/dev/null 2>&1; then
+                echo "bucket $BUCKET already exists"
+              else
+                aws s3api create-bucket --bucket "$BUCKET" --endpoint-url "$ENDPOINT" >/dev/null
+                echo "bucket $BUCKET created"
+              fi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: { cpu: "10m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fn }}-vexa-session-refresher
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-session-refresher
+spec:
+  schedule: {{ $ss.refresher.schedule | quote }}
+  # One writer at a time: a second run would race the pointer.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 900
+      ttlSecondsAfterFinished: 86400
+      template:
+        {{- include "velai.vexaSessionPod" (dict "root" . "mode" "refresh" "botImage" $botImage "endpoint" $endpoint) | nindent 8 }}
+---
+# Suspended: never runs on its schedule. First sign-in, or after the refresher reports a
+# signed-out profile:
+#   kubectl create job --from=cronjob/{{ $fn }}-vexa-session-provision vexa-session-provision-$(date +%s)
+#   kubectl port-forward pod/<that Job's pod> 9222:9222
+#   local Chrome → chrome://inspect → Configure → localhost:9222 → inspect the page → sign in
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fn }}-vexa-session-provision
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-session-refresher
+spec:
+  schedule: "0 0 31 2 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ add $ss.provision.timeoutSeconds 300 }}
+      ttlSecondsAfterFinished: 3600
+      template:
+        {{- include "velai.vexaSessionPod" (dict "root" . "mode" "provision" "botImage" $botImage "endpoint" $endpoint) | nindent 8 }}
+{{- end }}
+
+{{- /* Pod template shared by the refresher and the provision CronJobs. Runs the bot image
+       through its own entrypoint (Xvfb + PulseAudio), with the refresher script the image ships
+       as the worker. No read-only root, as for the bot Jobs: Chrome, Xvfb and PulseAudio write
+       under HOME, XDG_RUNTIME_DIR, /tmp/.X11-unix and /ms-playwright/.links. */ -}}
+{{- define "velai.vexaSessionPod" -}}
+{{- $root := .root -}}
+{{- $ss := $root.Values.vexa.sessionStore -}}
+metadata:
+  labels:
+    app.kubernetes.io/instance: {{ $root.Release.Name }}
+    app.kubernetes.io/component: vexa-session-refresher
+spec:
+  restartPolicy: Never
+  # Talks to Redis and the session store only; no Kubernetes API.
+  automountServiceAccountToken: false
+  {{- include "velai.imagePullSecrets" $root | nindent 2 }}
+  securityContext:
+    # vexa-bot image: USER 10001.
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+  containers:
+    - name: refresher
+      image: {{ .botImage | quote }}
+      imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+      {{- with (include "velai.agentSecurityContext" (dict "root" $root "readOnly" false) | trim) }}{{- . | nindent 6 }}{{- end }}
+      env:
+        {{- with (include "velai.proxyEnv" (dict "root" $root) | trim) }}{{- . | nindent 8 }}{{- end }}
+        - name: BOT_WORKER_ENTRY
+          value: /app/vexa-session-refresher.mjs
+        - name: MODE
+          value: {{ .mode | quote }}
+        - name: SESSION_ACCOUNT
+          value: {{ $ss.account | quote }}
+        - name: SESSION_POINTER_KEY
+          value: {{ include "velai.vexaSessionPointerKey" $root | quote }}
+        - name: WORK_DIR
+          value: /work
+        - name: WARM_SECONDS
+          value: {{ $ss.refresher.warmSeconds | quote }}
+        - name: RETAIN_HOURS
+          value: {{ $ss.refresher.retainHours | quote }}
+        - name: PROVISION_TIMEOUT_SECONDS
+          value: {{ $ss.provision.timeoutSeconds | quote }}
+        - name: SESSION_S3_ENDPOINT
+          value: {{ .endpoint | quote }}
+        - name: SESSION_S3_BUCKET
+          value: {{ $ss.bucket | quote }}
+        - name: SESSION_S3_ACCESS_KEY
+          valueFrom: { secretKeyRef: { name: {{ $ss.existingSecret | quote }}, key: rwAccessKey } }
+        - name: SESSION_S3_SECRET_KEY
+          valueFrom: { secretKeyRef: { name: {{ $ss.existingSecret | quote }}, key: rwSecretKey } }
+        - name: AWS_DEFAULT_REGION
+          value: us-east-1
+        - name: AWS_EC2_METADATA_DISABLED
+          value: "true"
+        - name: AWS_REQUEST_CHECKSUM_CALCULATION
+          value: when_required
+        - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+          value: when_required
+        {{- with (include "velai.redisPasswordEnv" $root | trim) }}{{- . | nindent 8 }}{{- end }}
+        - name: REDIS_URL
+          value: {{ include "velai.redisUrl" $root | quote }}
+      volumeMounts:
+        - name: work
+          mountPath: /work
+        - name: dshm
+          mountPath: /dev/shm
+      resources: {{- toYaml $ss.refresher.resources | nindent 8 }}
+  volumes:
+    - name: work
+      emptyDir:
+        sizeLimit: {{ $root.Values.vexa.botManager.profileSizeLimit | default "2Gi" | quote }}
+    - name: dshm
+      emptyDir:
+        medium: Memory
+        sizeLimit: 512Mi
+{{- end -}}
+
+{{- /* In-cluster URL of the session store. Namespace-qualified on purpose: egressProxy.noProxy
+       matches the `.svc` suffix, so the aws CLI never sends it to the proxy. */ -}}
+{{- define "velai.vexaSessionEndpoint" -}}
+{{- printf "http://%s-vexa-session-store.%s.svc:8333" (include "velai.fullname" .) .Release.Namespace -}}
+{{- end -}}
+
+{{- /* Redis key naming the generation bots restore. bot-manager reads it; only the refresher
+       and the provision Job write it. */ -}}
+{{- define "velai.vexaSessionPointerKey" -}}
+{{- $ss := .Values.vexa.sessionStore -}}
+{{- $ss.pointerKey | default (printf "vexa:session:%s:current" $ss.account) -}}
+{{- end -}}

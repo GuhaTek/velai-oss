@@ -148,7 +148,15 @@ vexa:
     botImage: "velai-shared/vexa-bot"    # the per-meeting bot (Chrome)
     replicas: 1
     maxConcurrentBots: 15     # simultaneous meetings
-    maxActiveMs: "3600000"    # the bot leaves after 1h of meeting
+    maxActiveMs: "7200000"    # the bot leaves after 2h of meeting
+    # Kubernetes deadline of each bot Job (s): waiting room + maxActiveMs + margin. Raise it with
+    # maxActiveMs, or the bot is killed before it flushes its transcript.
+    jobActiveDeadlineSeconds: 7800
+    # Signed-in bots: true = every bot restores the Google session that the session store holds
+    # and joins as that account (vexa.sessionStore must be enabled). false = guest join. Google
+    # Meet refuses most guest bots at "Ask to join".
+    authenticated: false
+    profileSizeLimit: "2Gi"   # size cap of each bot's pod-local browser profile
     botName: "VelAI Notetaker"
     cameraEnabled: true       # show the logo tile
     defaultAvatarUrl: ""      # empty = the VelAI logo shipped in the chart
@@ -181,6 +189,13 @@ vexa:
     vad: "true"               # skip non-speech audio (prevents invented phrases on silence)
     minWindowSeconds: "0.4"
     silenceRms: "0.005"
+    # Synchronous answers (whisperlive images from VELAI-40). maxConcurrent = windows decoded at
+    # once; each decode uses 4 CPU threads, so raise it only with the CPU limit. maxPending =
+    # requests allowed to wait for a slot; queueTimeoutSeconds = how long each may wait (the bot
+    # gives up at 30s). Beyond either bound the bot gets 503 + Retry-After and retries.
+    maxConcurrent: 1
+    maxPending: 32
+    queueTimeoutSeconds: "15"
     # Placement: empty = the chart-wide nodeSelector / tolerations / affinity. E.g. a dedicated node
     # pool: nodeSelector {workload: whisperlive} + a matching toleration.
     nodeSelector: {}
@@ -194,6 +209,38 @@ vexa:
     resources:
       requests: { cpu: "250m", memory: "3Gi" }
       limits:   { cpu: "2",    memory: "6Gi" }
+  # Signed-in bots: the in-cluster Google session store (templates/vexa-session-store.yaml).
+  # Needs a bot image with the session refresher (VELAI-38 or later).
+  sessionStore:
+    enabled: false
+    # SeaweedFS (Apache-2.0) S3 server. Pin by digest, or point at a mirror if public registries
+    # are blocked: chrislusf/seaweedfs@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    image: "chrislusf/seaweedfs:4.56"
+    # Operator-created Secret (never values): adminAccessKey, adminSecretKey, rwAccessKey,
+    # rwSecretKey, roAccessKey, roSecretKey; each 16-128 chars of [A-Za-z0-9/+=._-]
+    # (e.g. `openssl rand -hex 20`). Bots get the read-only pair, the refresher the read-write
+    # pair, and only the bucket-init hook Job uses the admin pair.
+    existingSecret: ""
+    bucket: "vexa-sessions"
+    account: "notetaker"      # path segment only — never the e-mail address
+    pointerKey: ""            # empty = vexa:session:<account>:current
+    storageClass: ""          # MUST be an encrypted class; empty = the cluster default
+    size: "1Gi"
+    # SeaweedFS volume files: keep volumeSizeLimitMB × maxVolumes under `size`.
+    volumeSizeLimitMB: 64
+    maxVolumes: 12
+    resources:
+      requests: { cpu: "50m", memory: "128Mi" }
+      limits:   { cpu: "500m", memory: "512Mi" }
+    refresher:
+      schedule: "0 */6 * * *"
+      warmSeconds: 25         # time on meet.google.com for Google to rotate the cookies
+      retainHours: 24         # older generations are pruned (current + previous always kept)
+      resources:
+        requests: { cpu: "250m", memory: "1Gi" }
+        limits:   { cpu: "1",    memory: "2Gi" }
+    provision:
+      timeoutSeconds: 900     # how long the provision Job waits for an operator to sign in
   collector:
     image: "velai-shared/transcription-collector"
     replicas: 1

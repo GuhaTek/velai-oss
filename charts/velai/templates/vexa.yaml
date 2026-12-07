@@ -3,7 +3,7 @@ Vexa meeting stack: the on-call agent's meeting bot and live transcript (vexa.en
 true; deployed only with the on-call agent).
 
   on-call --(start bot)--> vexa-bot-manager --(creates a Job per war room)--> vexa-bot (Chrome)
-  vexa-bot --audio--> whisperlive (speech-to-text) --segments--> Redis
+  vexa-bot --audio--> whisperlive (speech-to-text) --text in the response--> vexa-bot
   vexa-bot --segments--> transcription-collector --> Redis --> on-call (summaries)
   vexa-bot --phase callback (token-checked)--> on-call
 
@@ -16,6 +16,9 @@ by this chart. Without this stack on-call uses its text-only `memory` transcript
 {{- $botImage := include "velai.vexaImage" (dict "root" $ "image" $v.botManager.botImage) -}}
 {{- if not (or .Values.redis.enabled .Values.redis.url) }}
 {{- fail "vexa.enabled=true needs Redis (redis.enabled=true or redis.url): the transcript segments flow through it. Set vexa.enabled=false for a text-only on-call agent." }}
+{{- end }}
+{{- if and $v.botManager.authenticated (not ($v.sessionStore | default dict).enabled) }}
+{{- fail "vexa.botManager.authenticated=true needs vexa.sessionStore.enabled=true: signed-in bots restore their Google session from the session store." }}
 {{- end }}
 # ───────────────────────────── vexa-bot-manager ─────────────────────────────────
 # Starts one bot Job per war room. Its Role: create/watch Jobs, read their Pods, and manage the
@@ -113,6 +116,11 @@ spec:
               value: {{ $v.botManager.maxConcurrentBots | quote }}
             - name: BOT_MAX_ACTIVE_MS
               value: {{ $v.botManager.maxActiveMs | quote }}
+            # Kubernetes deadline of each bot Job. Must stay above the waiting room + maxActiveMs,
+            # or the bot is killed before it flushes its transcript. Set here, not left to the
+            # image default, so an older bot-manager image follows maxActiveMs too.
+            - name: JOB_ACTIVE_DEADLINE_SECONDS
+              value: {{ $v.botManager.jobActiveDeadlineSeconds | quote }}
             - name: BOT_NAME
               value: {{ $v.botManager.botName | quote }}
             - name: BOT_CAMERA_ENABLED
@@ -139,6 +147,24 @@ spec:
               value: {{ $v.botManager.bot.resources.limits.cpu | quote }}
             - name: BOT_MEM_LIMIT
               value: {{ $v.botManager.bot.resources.limits.memory | quote }}
+            {{- if $v.botManager.authenticated }}
+            # Signed-in bots (VELAI-38). bot-manager refuses to start if any of these is missing.
+            # The read-only key pair goes into each bot's per-Job Secret, never its pod spec.
+            - name: BOT_AUTHENTICATED
+              value: "true"
+            - name: SESSION_S3_ENDPOINT
+              value: {{ include "velai.vexaSessionEndpoint" . | quote }}
+            - name: SESSION_S3_BUCKET
+              value: {{ $v.sessionStore.bucket | quote }}
+            - name: SESSION_S3_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ $v.sessionStore.existingSecret | quote }}, key: roAccessKey } }
+            - name: SESSION_S3_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: {{ $v.sessionStore.existingSecret | quote }}, key: roSecretKey } }
+            - name: SESSION_POINTER_KEY
+              value: {{ include "velai.vexaSessionPointerKey" . | quote }}
+            - name: BOT_PROFILE_SIZE_LIMIT
+              value: {{ $v.botManager.profileSizeLimit | quote }}
+            {{- end }}
             - name: K8S_NAMESPACE
               valueFrom:
                 fieldRef:
@@ -226,6 +252,17 @@ spec:
               value: {{ $v.whisperLive.minWindowSeconds | quote }}
             - name: WHISPER_SILENCE_RMS
               value: {{ $v.whisperLive.silenceRms | quote }}
+            # Synchronous answers (VELAI-40 images): decode slots and a bounded, time-limited wait
+            # queue; overload is a 503 + Retry-After that the bot retries. Older images ignore these.
+            - name: WHISPER_MAX_CONCURRENT
+              value: {{ $v.whisperLive.maxConcurrent | quote }}
+            - name: WHISPER_MAX_PENDING
+              value: {{ $v.whisperLive.maxPending | quote }}
+            - name: WHISPER_QUEUE_TIMEOUT_SECONDS
+              value: {{ $v.whisperLive.queueTimeoutSeconds | quote }}
+            # Only images before VELAI-40 use Redis (they push segments to a stream); from VELAI-40
+            # whisperlive answers in the response and never connects. Kept while the image follows
+            # the on-call version, so a release older than VELAI-40 still transcribes.
             {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
