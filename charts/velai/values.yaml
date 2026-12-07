@@ -213,9 +213,11 @@ vexa:
   # Needs a bot image with the session refresher (VELAI-38 or later).
   sessionStore:
     enabled: false
-    # SeaweedFS (Apache-2.0) S3 server. Pin by digest, or point at a mirror if public registries
-    # are blocked: chrislusf/seaweedfs@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
-    image: "chrislusf/seaweedfs:4.56"
+    # SeaweedFS 4.56 (Apache-2.0) with its Alpine packages upgraded, published with each release
+    # like the other vexa images (follows oncall.image's tag). Upstream chrislusf/seaweedfs:4.56
+    # carries 7 fixable HIGH (busybox, OpenSSL); use it only where this image cannot be pulled.
+    # A ref with a registry host (docker.io/chrislusf/seaweedfs:4.56, a mirror) is used as given.
+    image: "velai-shared/seaweedfs"
     # Operator-created Secret (never values): adminAccessKey, adminSecretKey, rwAccessKey,
     # rwSecretKey, roAccessKey, roSecretKey; each 16-128 chars of [A-Za-z0-9/+=._-]
     # (e.g. `openssl rand -hex 20`). Bots get the read-only pair, the refresher the read-write

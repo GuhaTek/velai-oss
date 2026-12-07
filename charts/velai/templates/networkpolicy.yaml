@@ -495,7 +495,7 @@ spec:
             matchExpressions:
               - key: app.kubernetes.io/component
                 operator: In
-                values: [vexa-session-refresher, vexa-session-store-init]
+                values: [vexa-session-refresher, vexa-session-store-init, vexa-bot-manager]
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: vexa-bot
@@ -731,9 +731,13 @@ metadata:
   labels:
     {{- include "velai.labels" . | nindent 4 }}
 spec:
+  # Not the session store: this rule allows ALL ports, and NetworkPolicies add up, so it would open
+  # the store's S3 gRPC port (18333, bound with S3 on the pod IP) to Prometheus. The store exposes
+  # no metrics; its only ingress is TCP 8333 (allow-vexa-session-store).
   podSelector:
     matchExpressions:
       - { key: app.kubernetes.io/component, operator: Exists }
+      - { key: app.kubernetes.io/component, operator: NotIn, values: [vexa-session-store] }
   policyTypes: [Ingress]
   ingress:
     - from:

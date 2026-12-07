@@ -162,6 +162,9 @@ spec:
               valueFrom: { secretKeyRef: { name: {{ $v.sessionStore.existingSecret | quote }}, key: roSecretKey } }
             - name: SESSION_POINTER_KEY
               value: {{ include "velai.vexaSessionPointerKey" . | quote }}
+            # Restores the pointer from the store's newest COMPLETE generation after a Redis restart.
+            - name: SESSION_ACCOUNT
+              value: {{ $v.sessionStore.account | quote }}
             - name: BOT_PROFILE_SIZE_LIMIT
               value: {{ $v.botManager.profileSizeLimit | quote }}
             {{- end }}

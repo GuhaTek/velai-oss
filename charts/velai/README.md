@@ -231,8 +231,9 @@ The bot leaves after 2 hours of meeting (`vexa.botManager.maxActiveMs`). If you 
 
 Google Meet refuses most guest bots at "Ask to join". With `vexa.botManager.authenticated=true` every bot
 joins as one Google account. The account's browser session lives in an in-cluster SeaweedFS S3 store
-(`vexa.sessionStore`, Apache-2.0). Bots only read it. A CronJob refreshes it every 6 hours. It needs a bot
-image with the session refresher (VELAI-38 or later).
+(`vexa.sessionStore`, Apache-2.0; image `velai-shared/seaweedfs`, SeaweedFS 4.56 with its Alpine packages
+upgraded). Bots only read it. A CronJob refreshes it every 6 hours. It needs bot, bot-manager and seaweedfs
+images from VELAI-38 or later.
 
 1. Create the Secret. It has six keys, each 16 to 128 characters of `[A-Za-z0-9/+=._-]`:
 
@@ -256,8 +257,8 @@ image with the session refresher (VELAI-38 or later).
 
 The DevTools port listens on 127.0.0.1 in the pod, so only a port-forward reaches it. Until the first
 sign-in, bot starts fail with `503 auth_session_missing`. If the bundled Redis restarts, it loses the
-pointer to the current session; the next refresh restores it, or start one at once with
-`kubectl create job --from=cronjob/<release>-vexa-session-refresher <name>`. With
+pointer to the current session; the next bot start restores it from the newest complete session in the store
+(bot-manager reads the store with the read-only key). With
 `networkPolicy.egress.restrict=true` the refresher reaches Google through the egress proxy; that path is not
 yet tested.
 

@@ -21,7 +21,15 @@ ConfigMap or the pod spec.
 {{- if and .Values.oncall.enabled $v.enabled $ss.enabled }}
 {{- $fn := include "velai.fullname" . -}}
 {{- $secret := required "vexa.sessionStore.existingSecret is required: an operator-created Secret with adminAccessKey, adminSecretKey, rwAccessKey, rwSecretKey, roAccessKey, roSecretKey" $ss.existingSecret -}}
-{{- $image := required "vexa.sessionStore.image is required (SeaweedFS server image)" $ss.image -}}
+{{- /* A ref with a registry host (docker.io/..., a mirror) is used exactly as given. A short ref such as
+       velai-shared/seaweedfs goes under image.registry and follows the release version like the
+       other vexa images. */ -}}
+{{- $rawImage := required "vexa.sessionStore.image is required (SeaweedFS server image)" $ss.image | toString -}}
+{{- $imgHost := regexFind "^[^/]+" $rawImage -}}
+{{- $image := $rawImage -}}
+{{- if not (and (contains "/" $rawImage) (or (contains "." $imgHost) (contains ":" $imgHost) (eq $imgHost "localhost"))) }}
+{{- $image = include "velai.vexaImage" (dict "root" $ "image" $rawImage) -}}
+{{- end }}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9-]{0,62}$" ($ss.account | toString)) }}
 {{- fail "vexa.sessionStore.account must be a short lowercase slug (a-z, 0-9, -), not an e-mail address" }}
 {{- end }}
