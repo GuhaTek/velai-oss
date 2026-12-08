@@ -8,7 +8,7 @@ Signed-in meeting bot: the Google session store (vexa.sessionStore.enabled, defa
   vexa-session-refresher (CronJob)       "refresher" identity, read-write: the only writer
                                          (vexa-session-refresher.mjs, shipped in the bot image)
   vexa-session-provision (CronJob)       suspended; run by hand for the first sign-in or after a sign-out
-  bucket-init (hook Job)                 "admin" identity: creates the bucket, nothing else uses it
+  bucket-init (plain Job, not a hook)    "admin" identity: creates the bucket, nothing else uses it
 
 Needs a bot image that has the refresher (VELAI-38 or later). SeaweedFS is Apache-2.0.
 Credentials come from an operator-created Secret (vexa.sessionStore.existingSecret), never from
@@ -208,81 +208,20 @@ spec:
       name: s3
 ---
 # ── Bucket. Idempotent. Uses the aws CLI the bot image already ships, so no extra image. ──
+# A plain Job, not a Helm hook: a post-install/upgrade hook that waits out a slow first start (PVC,
+# image pull) past Helm's hook timeout marks the whole release FAILED, though only signed-in bots need
+# the bucket. Jobs are immutable, so the name carries a hash of the rendered spec: any change (bot
+# image, bucket, endpoint, Secret) creates a new Job and Helm deletes the old one; an unchanged spec
+# leaves the finished Job alone.
+{{- $initSpec := include "velai.vexaSessionInitJobSpec" (dict "root" $ "image" $botImage "endpoint" $endpoint "secret" $secret "bucket" $ss.bucket) }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ $fn }}-vexa-session-store-init
+  name: {{ printf "%s-vexa-session-store-init" $fn | trunc 54 | trimSuffix "-" }}-{{ $initSpec | sha256sum | trunc 8 }}
   labels:
     {{- include "velai.labels" . | nindent 4 }}
     app.kubernetes.io/component: vexa-session-store-init
-  annotations:
-    "helm.sh/hook": post-install,post-upgrade
-    "helm.sh/hook-weight": "5"
-    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
-spec:
-  backoffLimit: 2
-  activeDeadlineSeconds: 600
-  ttlSecondsAfterFinished: 3600
-  template:
-    metadata:
-      labels:
-        app.kubernetes.io/instance: {{ .Release.Name }}
-        app.kubernetes.io/component: vexa-session-store-init
-    spec:
-      restartPolicy: Never
-      automountServiceAccountToken: false
-      {{- include "velai.imagePullSecrets" . | nindent 6 }}
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 10001
-        runAsGroup: 10001
-      containers:
-        - name: init
-          image: {{ $botImage | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" true) | trim) }}{{- . | nindent 10 }}{{- end }}
-          env:
-            {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
-            - name: HOME
-              value: /tmp
-            - name: ENDPOINT
-              value: {{ $endpoint | quote }}
-            - name: BUCKET
-              value: {{ $ss.bucket | quote }}
-            - name: AWS_ACCESS_KEY_ID
-              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: adminAccessKey } }
-            - name: AWS_SECRET_ACCESS_KEY
-              valueFrom: { secretKeyRef: { name: {{ $secret | quote }}, key: adminSecretKey } }
-            - name: AWS_DEFAULT_REGION
-              value: us-east-1
-            - name: AWS_EC2_METADATA_DISABLED
-              value: "true"
-            - name: AWS_REQUEST_CHECKSUM_CALCULATION
-              value: when_required
-            - name: AWS_RESPONSE_CHECKSUM_VALIDATION
-              value: when_required
-          command: ["/bin/sh", "-ec"]
-          args:
-            - |
-              i=0
-              until aws s3api list-buckets --endpoint-url "$ENDPOINT" >/dev/null 2>&1; do
-                i=$((i+1)); [ "$i" -ge 60 ] && { echo "session store not reachable"; exit 1; }; sleep 5
-              done
-              if aws s3api head-bucket --bucket "$BUCKET" --endpoint-url "$ENDPOINT" >/dev/null 2>&1; then
-                echo "bucket $BUCKET already exists"
-              else
-                aws s3api create-bucket --bucket "$BUCKET" --endpoint-url "$ENDPOINT" >/dev/null
-                echo "bucket $BUCKET created"
-              fi
-          volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-          resources:
-            requests: { cpu: "10m", memory: "64Mi" }
-            limits: { cpu: "500m", memory: "256Mi" }
-      volumes:
-        - name: tmp
-          emptyDir: {}
+{{ $initSpec }}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -422,4 +361,75 @@ spec:
 {{- define "velai.vexaSessionPointerKey" -}}
 {{- $ss := .Values.vexa.sessionStore -}}
 {{- $ss.pointerKey | default (printf "vexa:session:%s:current" $ss.account) -}}
+{{- end -}}
+
+{{- /* The bucket-init Job's spec; the Job's name hashes it (see "Bucket" above). */ -}}
+{{- define "velai.vexaSessionInitJobSpec" -}}
+{{- $root := .root -}}
+spec:
+  backoffLimit: 2
+  # Not a hook, so a long wait blocks nothing: up to 3 attempts x 600 s while the store starts.
+  activeDeadlineSeconds: 1800
+  # No ttlSecondsAfterFinished: a TTL-deleted Job reappears as "Missing" in ArgoCD / Flux and is
+  # recreated on every sync. The finished Job stays until its name changes, when Helm removes it.
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $root.Release.Name }}
+        app.kubernetes.io/component: vexa-session-store-init
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" $root | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+      containers:
+        - name: init
+          image: {{ .image | quote }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $root "readOnly" true) | trim) }}{{- . | nindent 10 }}{{- end }}
+          env:
+            {{- with (include "velai.proxyEnv" (dict "root" $root) | trim) }}{{- . | nindent 12 }}{{- end }}
+            - name: HOME
+              value: /tmp
+            - name: ENDPOINT
+              value: {{ .endpoint | quote }}
+            - name: BUCKET
+              value: {{ .bucket | quote }}
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: {{ .secret | quote }}, key: adminAccessKey } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ .secret | quote }}, key: adminSecretKey } }
+            - name: AWS_DEFAULT_REGION
+              value: us-east-1
+            - name: AWS_EC2_METADATA_DISABLED
+              value: "true"
+            - name: AWS_REQUEST_CHECKSUM_CALCULATION
+              value: when_required
+            - name: AWS_RESPONSE_CHECKSUM_VALIDATION
+              value: when_required
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              i=0
+              until aws s3api list-buckets --endpoint-url "$ENDPOINT" >/dev/null 2>&1; do
+                i=$((i+1)); [ "$i" -ge 120 ] && { echo "session store not reachable"; exit 1; }; sleep 5
+              done
+              if aws s3api head-bucket --bucket "$BUCKET" --endpoint-url "$ENDPOINT" >/dev/null 2>&1; then
+                echo "bucket $BUCKET already exists"
+              else
+                aws s3api create-bucket --bucket "$BUCKET" --endpoint-url "$ENDPOINT" >/dev/null
+                echo "bucket $BUCKET created"
+              fi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: { cpu: "10m", memory: "64Mi" }
+            limits: { cpu: "500m", memory: "256Mi" }
+      volumes:
+        - name: tmp
+          emptyDir: {}
 {{- end -}}

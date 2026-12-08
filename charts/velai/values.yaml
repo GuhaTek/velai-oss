@@ -221,7 +221,7 @@ vexa:
     # Operator-created Secret (never values): adminAccessKey, adminSecretKey, rwAccessKey,
     # rwSecretKey, roAccessKey, roSecretKey; each 16-128 chars of [A-Za-z0-9/+=._-]
     # (e.g. `openssl rand -hex 20`). Bots get the read-only pair, the refresher the read-write
-    # pair, and only the bucket-init hook Job uses the admin pair.
+    # pair, and only the bucket-init Job uses the admin pair.
     existingSecret: ""
     bucket: "vexa-sessions"
     account: "notetaker"      # path segment only — never the e-mail address
