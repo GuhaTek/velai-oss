@@ -616,8 +616,11 @@ startupProbe:
   failureThreshold: 30
 lifecycle:
   preStop:
+    # VELAI-39: the protected runtime images have no shell (VELAI-41 Layer 1 strips sh/tar), so a
+    # ["sh","-c",...] hook fails (FailedPreStopHook, lost drain). /usr/bin/python3.14 is present in
+    # BOTH the plaintext and protected images (same ubuntu:26.04 base), so it drains either way.
     exec:
-      command: ["sh", "-c", "sleep 5"]
+      command: ["/usr/bin/python3.14", "-c", "import time; time.sleep(5)"]
 {{- end }}
 {{- end -}}
 
