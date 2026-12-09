@@ -1,0 +1,39 @@
+{{- /*
+HorizontalPodAutoscalers for the agents that can run more than one replica: orchestrator and
+conversation (<agent>.autoscaling.enabled, default true: min 1, max 2).
+
+In this chart the Admin Console switches agents on/off by scaling their
+Deployment between 0 and 1. With an HPA the console's "on" becomes minReplicas, and a console "off"
+(replicas 0) pauses the HPA until it is switched on again. While autoscaling is on, the chart does
+not render `replicas:` for that Deployment (the HPA owns it).
+More than one orchestrator replica needs the shared Redis correlation store; the orchestrator gets
+CORRELATION_STORE=redis automatically, and without Redis it runs one fixed replica (no HPA; NOTES warns).
+*/ -}}
+{{- $fn := include "velai.fullname" . -}}
+{{- range $agent := list "orchestrator" "conversation" }}
+{{- $cfg := index $.Values $agent }}
+{{- if include "velai.hpaOn" (dict "root" $ "agent" $agent) }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fn }}-{{ $agent }}
+  labels:
+    {{- include "velai.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $agent }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ $fn }}-{{ $agent }}
+  minReplicas: {{ $cfg.autoscaling.minReplicas }}
+  maxReplicas: {{ $cfg.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $cfg.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}

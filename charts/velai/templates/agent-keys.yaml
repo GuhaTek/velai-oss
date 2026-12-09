@@ -1,8 +1,9 @@
 {{- /* Keys shared by the licensed agents in this release: RCA_API_KEY (the RCA alert webhook's
        bearer key, also given to the orchestrator + on-call agent that call RCA) and QDRANT_API_KEY
        (Qdrant server + its clients). Preserved on upgrade, generated on first install, independent
-       of internalToken.existingSecret. */ -}}
-{{- if or (.Values.rca | default dict).enabled (.Values.remediation | default dict).enabled }}
+       of internalToken.existingSecret. Skipped when agentKeys.existingSecret names a pre-created
+       Secret with both keys. */ -}}
+{{- if and (or (.Values.rca | default dict).enabled (.Values.remediation | default dict).enabled) (not (.Values.agentKeys | default dict).existingSecret) }}
 {{- $name := printf "%s-agent-keys" (include "velai.fullname" .) -}}
 {{- $existing := (lookup "v1" "Secret" .Release.Namespace $name) -}}
 {{- $data := dict -}}

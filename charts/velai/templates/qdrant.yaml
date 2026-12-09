@@ -1,5 +1,8 @@
 {{- if or (.Values.rca | default dict).enabled (.Values.remediation | default dict).enabled }}
 {{- $fn := include "velai.fullname" . }}
+{{- /* Hardened (as in dev): non-root uid 1000 with fsGroup so the volumes are writable, and a
+       writable /qdrant/snapshots (the image's own directory is root-owned). */ -}}
+{{- $hard := .Values.security.hardened }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,17 +27,27 @@ spec:
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- if $hard }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      {{- end }}
       containers:
         - name: qdrant
           image: {{ .Values.qdrant.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.qdrant.port }}
           env:
+            - name: QDRANT__SERVICE__HOST
+              value: {{ .Values.listenAddress | default "0.0.0.0" | quote }}
             - name: QDRANT__SERVICE__API_KEY
               valueFrom:
                 secretKeyRef:
-                  name: {{ $fn }}-agent-keys
+                  name: {{ include "velai.agentKeysSecretName" . }}
                   key: QDRANT_API_KEY
           readinessProbe:
             tcpSocket: { port: {{ .Values.qdrant.port }} }
@@ -42,6 +55,10 @@ spec:
           volumeMounts:
             - name: storage
               mountPath: /qdrant/storage
+            {{- if $hard }}
+            - name: snapshots
+              mountPath: /qdrant/snapshots
+            {{- end }}
           resources: {{- toYaml .Values.qdrant.resources | nindent 12 }}
       volumes:
         - name: storage
@@ -51,6 +68,15 @@ spec:
           {{- else }}
           emptyDir: {}
           {{- end }}
+        {{- if $hard }}
+        - name: snapshots
+          {{- if .Values.qdrant.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $fn }}-qdrant-snapshots
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        {{- end }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -83,5 +109,21 @@ spec:
   resources:
     requests:
       storage: {{ .Values.qdrant.persistence.size | quote }}
+{{- if $hard }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fn }}-qdrant-snapshots
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.qdrant.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.qdrant.persistence.snapshotsSize | quote }}
+{{- end }}
 {{- end }}
 {{- end }}

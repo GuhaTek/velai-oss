@@ -1,0 +1,134 @@
+{{- if (include "velai.obsOn" .) }}
+{{- $fn := include "velai.fullname" . -}}
+# Grafana dashboard ConfigMap, mounted by the Grafana Deployment (see observability.yaml).
+# One "VelAI Platform" dashboard: per-agent CPU/mem (in-process), LLM tokens/cost/latency,
+# node latency & errors, orchestrator throughput, on-call incidents/summaries.
+# PromQL targets the velai_* metrics the shared velai_telemetry package emits via OTLP.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fn }}-observability-grafana-dashboards
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    grafana_dashboard: "1"
+data:
+  velai-platform.json: |
+    {
+      "title": "VelAI Platform",
+      "uid": "velai-platform",
+      "schemaVersion": 39,
+      "editable": true,
+      "time": { "from": "now-6h", "to": "now" },
+      "refresh": "30s",
+      "templating": { "list": [] },
+      "panels": [
+        { "type": "row", "title": "Resources (CPU / Memory)", "gridPos": {"h":1,"w":24,"x":0,"y":0} },
+        {
+          "type": "timeseries", "title": "Agent CPU % (in-process)",
+          "gridPos": {"h":8,"w":12,"x":0,"y":1},
+          "fieldConfig": {"defaults": {"unit": "percent"}},
+          "targets": [ {"expr": "velai_agent_cpu_percent", "legendFormat": "{{`{{agent}}`}}"} ]
+        },
+        {
+          "type": "timeseries", "title": "Agent Memory RSS (in-process)",
+          "gridPos": {"h":8,"w":12,"x":12,"y":1},
+          "fieldConfig": {"defaults": {"unit": "bytes"}},
+          "targets": [ {"expr": "velai_agent_memory_rss_bytes", "legendFormat": "{{`{{agent}}`}}"} ]
+        },
+        {
+          "type": "timeseries", "title": "Peak RSS per run (p95)",
+          "gridPos": {"h":8,"w":12,"x":0,"y":9},
+          "fieldConfig": {"defaults": {"unit": "bytes"}},
+          "targets": [ {"expr": "histogram_quantile(0.95, sum by (le,agent,kind) (rate(velai_agent_run_peak_rss_bytes_bucket[5m])))", "legendFormat": "{{`{{agent}}/{{kind}}`}}"} ]
+        },
+        {
+          "type": "timeseries", "title": "CPU-seconds per run (p95)",
+          "gridPos": {"h":8,"w":12,"x":12,"y":9},
+          "fieldConfig": {"defaults": {"unit": "s"}},
+          "targets": [ {"expr": "histogram_quantile(0.95, sum by (le,agent,kind) (rate(velai_agent_run_cpu_seconds_bucket[5m])))", "legendFormat": "{{`{{agent}}/{{kind}}`}}"} ]
+        },
+        { "type": "row", "title": "LLM (tokens / cost / latency)", "gridPos": {"h":1,"w":24,"x":0,"y":17} },
+        {
+          "type": "timeseries", "title": "LLM cost $/min by agent",
+          "gridPos": {"h":8,"w":8,"x":0,"y":18},
+          "fieldConfig": {"defaults": {"unit": "currencyUSD"}},
+          "targets": [ {"expr": "60 * sum by (agent) (rate(velai_llm_cost_usd_total[5m]))", "legendFormat": "{{`{{agent}}`}}"} ]
+        },
+        {
+          "type": "timeseries", "title": "LLM tokens/s by type",
+          "gridPos": {"h":8,"w":8,"x":8,"y":18},
+          "targets": [ {"expr": "sum by (agent,type) (rate(velai_llm_tokens_total[5m]))", "legendFormat": "{{`{{agent}}/{{type}}`}}"} ]
+        },
+        {
+          "type": "timeseries", "title": "LLM latency p95 (s)",
+          "gridPos": {"h":8,"w":8,"x":16,"y":18},
+          "fieldConfig": {"defaults": {"unit": "s"}},
+          "targets": [ {"expr": "histogram_quantile(0.95, sum by (le,agent) (rate(velai_llm_latency_seconds_bucket[5m])))", "legendFormat": "{{`{{agent}}`}}"} ]
+        },
+        { "type": "row", "title": "Nodes & Errors", "gridPos": {"h":1,"w":24,"x":0,"y":26} },
+        {
+          "type": "timeseries", "title": "Node duration p95 (s)",
+          "gridPos": {"h":8,"w":12,"x":0,"y":27},
+          "fieldConfig": {"defaults": {"unit": "s"}},
+          "targets": [ {"expr": "histogram_quantile(0.95, sum by (le,agent,node) (rate(velai_node_duration_seconds_bucket[5m])))", "legendFormat": "{{`{{agent}}/{{node}}`}}"} ]
+        },
+        {
+          "type": "timeseries", "title": "Node & LLM errors/s",
+          "gridPos": {"h":8,"w":12,"x":12,"y":27},
+          "targets": [
+            {"expr": "sum by (agent,node) (rate(velai_node_errors_total[5m]))", "legendFormat": "node {{`{{agent}}/{{node}}`}}"},
+            {"expr": "sum by (agent) (rate(velai_llm_calls_total{status=\"error\"}[5m]))", "legendFormat": "llm-err {{`{{agent}}`}}"}
+          ]
+        },
+        { "type": "row", "title": "Orchestrator", "gridPos": {"h":1,"w":24,"x":0,"y":35} },
+        {
+          "type": "timeseries", "title": "Alerts ingested & correlation decisions /s",
+          "gridPos": {"h":8,"w":12,"x":0,"y":36},
+          "targets": [
+            {"expr": "sum by (source) (rate(velai_alerts_ingested_total[5m]))", "legendFormat": "ingest {{`{{source}}`}}"},
+            {"expr": "sum by (decision) (rate(velai_correlation_decisions_total[5m]))", "legendFormat": "corr {{`{{decision}}`}}"}
+          ]
+        },
+        {
+          "type": "timeseries", "title": "Dispatch /s & queue depth",
+          "gridPos": {"h":8,"w":12,"x":12,"y":36},
+          "targets": [
+            {"expr": "sum by (target,status) (rate(velai_dispatch_total[5m]))", "legendFormat": "{{`{{target}}/{{status}}`}}"},
+            {"expr": "velai_ingest_queue_depth", "legendFormat": "queue depth"}
+          ]
+        },
+        { "type": "row", "title": "On-Call", "gridPos": {"h":1,"w":24,"x":0,"y":44} },
+        {
+          "type": "stat", "title": "Open incidents",
+          "gridPos": {"h":8,"w":6,"x":0,"y":45},
+          "targets": [ {"expr": "sum(velai_oncall_open_incidents)"} ]
+        },
+        {
+          "type": "timeseries", "title": "Summaries & approvals /s",
+          "gridPos": {"h":8,"w":18,"x":6,"y":45},
+          "targets": [
+            {"expr": "sum by (type,status) (rate(velai_oncall_summaries_total[5m]))", "legendFormat": "summary {{`{{type}}/{{status}}`}}"},
+            {"expr": "sum by (decision) (rate(velai_oncall_approvals_total[5m]))", "legendFormat": "approval {{`{{decision}}`}}"}
+          ]
+        },
+        { "type": "row", "title": "LLM cost breakdown", "gridPos": {"h":1,"w":24,"x":0,"y":53} },
+        {
+          "type": "timeseries", "title": "LLM cost $/min by model",
+          "gridPos": {"h":8,"w":12,"x":0,"y":54},
+          "fieldConfig": {"defaults": {"unit": "currencyUSD"}},
+          "targets": [ {"expr": "60 * sum by (model) (rate(velai_llm_cost_usd_total[5m]))", "legendFormat": "{{`{{model}}`}}"} ]
+        },
+        {
+          "type": "timeseries", "title": "LLM requests/min by agent & model",
+          "gridPos": {"h":8,"w":12,"x":12,"y":54},
+          "targets": [ {"expr": "60 * sum by (agent,model) (rate(velai_llm_calls_total[5m]))", "legendFormat": "{{`{{agent}}/{{model}}`}}"} ]
+        }
+      ]
+    }
+  {{- /* The VelAI · * dashboards (overview, per-agent, LLM, workflows, MCP, Kubernetes) shipped
+         in the chart's dashboards/ directory. */}}
+  {{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
+  {{ base $path }}: |-
+    {{- $.Files.Get $path | nindent 4 }}
+  {{- end }}
+{{- end }}

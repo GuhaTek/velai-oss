@@ -26,6 +26,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "velai.serviceAccountName" . }}
+      {{- with (include "velai.agentPodSecurity" (dict "root" $) | trim) }}{{- . | nindent 6 }}{{- end }}
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
@@ -34,15 +35,60 @@ spec:
         - name: admin-console
           image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.adminConsole.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.adminConsole.port }}
           env:
+            {{- with (include "velai.consoleDatabaseEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.licenseEnv" . | nindent 12 }}
             {{- include "velai.versionEnv" .Values.adminConsole.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
+            {{- with (include "velai.otelEnv" (dict "root" . "service" "admin-console") | trim) }}{{- . | nindent 12 }}{{- end }}
+            {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
+            {{- $promUrl := "" }}
+            {{- if (include "velai.obsOn" .) }}{{ $promUrl = printf "http://%s-observability-prometheus:9090" (include "velai.fullname" .) }}{{ end }}
+            {{- with (.Values.adminConsole.prometheusUrl | default $promUrl) }}
+            # Dashboard metric cards (server-side, fixed queries): adminConsole.prometheusUrl, else the
+            # in-chart Prometheus.
+            - name: PROMETHEUS_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.adminConsole.opensearch }}
+            {{- if not (kindIs "invalid" .verifySsl) }}
+            # TLS verification on the console's Incident Flow query (code default: verify). false for a
+            # self-signed OpenSearch such as the in-chart one, or set caBundle.
+            - name: OPENSEARCH_VERIFY_SSL
+              value: {{ .verifySsl | quote }}
+            {{- end }}
+            {{- with .caBundle }}
+            - name: OPENSEARCH_CA_BUNDLE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- end }}
             {{- include "velai.secretBackendEnv" . | nindent 12 }}
             - name: AUTH_DISABLED
               value: "false"
+            {{- with .Values.adminConsole.ssoAllowedEmails }}
+            # SSO sign-in allowed only for these addresses (comma-separated), in addition to / instead
+            # of allowedDomain.
+            - name: SSO_ALLOWED_EMAILS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.adminConsole.requireAssignedRole }}
+            # Reject a signed-in user with no assigned role instead of admitting them as chat-only.
+            - name: REQUIRE_ASSIGNED_ROLE
+              value: "true"
+            {{- end }}
+            {{- with .Values.adminConsole.signinUrl }}
+            # Central sign-in page (https): /login redirects there.
+            - name: SIGNIN_URL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.adminConsole.chatHistoryTurns }}
+            # Prior chat turns sent as context (console default 5).
+            - name: CHAT_HISTORY_TURNS
+              value: {{ . | quote }}
+            {{- end }}
             - name: OIDC_ISSUER
               value: {{ .Values.adminConsole.oidc.issuer | quote }}
             - name: OIDC_CLIENT_ID
@@ -63,6 +109,7 @@ spec:
               value: "http://{{ $fn }}-orchestrator:{{ .Values.orchestrator.port }}"
             - name: ONCALL_BASE_URL
               value: "http://{{ $fn }}-oncall:{{ .Values.oncall.port }}"
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             - name: REDIS_URL
               value: {{ include "velai.redisUrl" . | quote }}
             - name: POD_NAMESPACE
@@ -106,6 +153,7 @@ spec:
             httpGet: { path: /healthz, port: {{ .Values.adminConsole.port }} }
             initialDelaySeconds: 15
           resources: {{- toYaml .Values.adminConsole.resources | nindent 12 }}
+          {{- with (include "velai.agentLifecycle" (dict "root" $ "port" .Values.adminConsole.port) | trim) }}{{- . | nindent 10 }}{{- end }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}

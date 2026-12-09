@@ -1,0 +1,45 @@
+{{- if and (include "velai.obsOn" .) .Values.observability.ingress.enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $ing := .Values.observability.ingress -}}
+{{- /* FAIL, don't downgrade: Prometheus has no login of its own (Dashboards has, with the security plugin) in
+       this stack and Grafana's admin login would travel in the clear, so refuse to publish them
+       without TLS. The supported access path without an ingress is `kubectl port-forward`. */ -}}
+{{- if not $ing.tls -}}
+{{- fail "observability.ingress.enabled=true requires observability.ingress.tls. The observability UIs are not published over plaintext HTTP; set tls (and put an authenticating proxy in front), or leave the ingress off and use kubectl port-forward." -}}
+{{- end -}}
+{{- $hosts := list -}}
+{{- if $ing.grafanaHost }}{{ $hosts = append $hosts (dict "host" $ing.grafanaHost "svc" (printf "%s-observability-grafana" $fn) "port" 3000) }}{{ end -}}
+{{- if $ing.dashboardsHost }}{{ $hosts = append $hosts (dict "host" $ing.dashboardsHost "svc" (printf "%s-observability-dashboards" $fn) "port" 5601) }}{{ end -}}
+{{- if $ing.prometheusHost }}{{ $hosts = append $hosts (dict "host" $ing.prometheusHost "svc" (printf "%s-observability-prometheus" $fn) "port" 9090) }}{{ end -}}
+{{- if not $hosts -}}
+{{- fail "observability.ingress.enabled=true needs at least one of grafanaHost, dashboardsHost, prometheusHost." -}}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fn }}-observability
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: observability-ingress
+  {{- with $ing.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $ing.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  tls: {{- toYaml $ing.tls | nindent 4 }}
+  rules:
+    {{- range $hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .svc }}
+                port:
+                  number: {{ .port }}
+    {{- end }}
+{{- end }}

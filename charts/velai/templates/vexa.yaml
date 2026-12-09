@@ -1,0 +1,527 @@
+{{- /*
+Vexa meeting stack: the on-call agent's meeting bot and live transcript (vexa.enabled, default
+true; deployed only with the on-call agent).
+
+  on-call --(start bot)--> vexa-bot-manager --(creates a Job per war room)--> vexa-bot (Chrome)
+  vexa-bot --audio--> whisperlive (speech-to-text) --text in the response--> vexa-bot
+  vexa-bot --segments--> transcription-collector --> Redis --> on-call (summaries)
+  vexa-bot --phase callback (token-checked)--> on-call
+
+The bot pods are created at runtime by bot-manager (label app.kubernetes.io/name: vexa-bot), not
+by this chart. Without this stack on-call uses its text-only `memory` transcription.
+*/ -}}
+{{- if and .Values.oncall.enabled (.Values.vexa | default dict).enabled }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $v := .Values.vexa -}}
+{{- $botImage := include "velai.vexaImage" (dict "root" $ "image" $v.botManager.botImage) -}}
+{{- if not (or .Values.redis.enabled .Values.redis.url) }}
+{{- fail "vexa.enabled=true needs Redis (redis.enabled=true or redis.url): the transcript segments flow through it. Set vexa.enabled=false for a text-only on-call agent." }}
+{{- end }}
+{{- if and $v.botManager.authenticated (not ($v.sessionStore | default dict).enabled) }}
+{{- fail "vexa.botManager.authenticated=true needs vexa.sessionStore.enabled=true: signed-in bots restore their Google session from the session store." }}
+{{- end }}
+# ───────────────────────────── vexa-bot-manager ─────────────────────────────────
+# Starts one bot Job per war room. Its Role: create/watch Jobs, read their Pods, and manage the
+# per-Job config Secrets it names itself (no "list" on Secrets).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fn }}-vexa-bot-manager
+  labels: {{- include "velai.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-vexa-bot-manager
+  labels: {{- include "velai.labels" . | nindent 4 }}
+# Exactly the calls vexa_bot_manager/jobs.py makes: Jobs create / read / list / delete, and the
+# per-meeting Secret create / patch (ownerReference to its Job) / delete. No `get` / `list` on
+# Secrets (it never reads one back), no pods or logs. Kubernetes can't scope create/patch/delete
+# to names that don't exist yet, so patch/delete still apply namespace-wide: the remaining hardening
+# (owner reference set at create time, or bot Jobs in their own namespace) is a bot-manager change.
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-vexa-bot-manager
+  labels: {{- include "velai.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fn }}-vexa-bot-manager
+roleRef:
+  kind: Role
+  name: {{ $fn }}-vexa-bot-manager
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-vexa-bot-manager
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-bot-manager
+spec:
+  replicas: {{ $v.botManager.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: vexa-bot-manager
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: vexa-bot-manager
+    spec:
+      # Token mounted on purpose: this is the one Vexa workload that calls the Kubernetes API.
+      serviceAccountName: {{ $fn }}-vexa-bot-manager
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: bot-manager
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.botManager.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
+          ports:
+            - containerPort: {{ $v.port }}
+          env:
+            {{- include "velai.internalTokenEnv" . | nindent 12 }}
+            {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
+            - name: BOT_IMAGE
+              value: {{ $botImage | quote }}
+            {{- with .Values.imagePullSecrets }}
+            # Bot Jobs pull the same private image, so they need the same pull Secrets.
+            - name: BOT_IMAGE_PULL_SECRETS
+              value: {{ $n := list }}{{ range . }}{{ $n = append $n .name }}{{ end }}{{ join "," $n | quote }}
+            {{- end }}
+            - name: WHISPERLIVE_URL
+              value: "ws://{{ $fn }}-whisperlive:{{ $v.port }}"
+            - name: TRANSCRIPTION_SERVICE_URL
+              value: "http://{{ $fn }}-whisperlive:{{ $v.port }}/v1/audio/transcriptions"
+            - name: COLLECTOR_URL
+              value: "http://{{ $fn }}-transcription-collector:{{ $v.port }}"
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
+            - name: REDIS_URL
+              value: {{ include "velai.redisUrl" . | quote }}
+            - name: MAX_CONCURRENT_BOTS
+              value: {{ $v.botManager.maxConcurrentBots | quote }}
+            - name: BOT_MAX_ACTIVE_MS
+              value: {{ $v.botManager.maxActiveMs | quote }}
+            # Kubernetes deadline of each bot Job. Must stay above the waiting room + maxActiveMs,
+            # or the bot is killed before it flushes its transcript. Set here, not left to the
+            # image default, so an older bot-manager image follows maxActiveMs too.
+            - name: JOB_ACTIVE_DEADLINE_SECONDS
+              value: {{ $v.botManager.jobActiveDeadlineSeconds | quote }}
+            - name: BOT_NAME
+              value: {{ $v.botManager.botName | quote }}
+            - name: BOT_CAMERA_ENABLED
+              value: {{ $v.botManager.cameraEnabled | quote }}
+            # The VelAI logo on the bot's camera tile, embedded as a data URI (no hosting needed).
+            - name: BOT_DEFAULT_AVATAR_URL
+              value: {{ $v.botManager.defaultAvatarUrl | default (printf "data:image/png;base64,%s" (.Files.Get "files/velai-logo.png" | b64enc)) | quote }}
+            - name: BOT_TRANSCRIBE_ENABLED
+              value: {{ $v.botManager.transcribeEnabled | quote }}
+            # The bot's phase callback carries a token on-call verifies, so on-call can tell a real
+            # bot from anything else that reaches its port. The kubelet expands the token here.
+            - name: BOT_CALLBACK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "velai.vexaSecretName" . }}
+                  key: BOT_CALLBACK_TOKEN
+            - name: BOT_CALLBACK_URL
+              value: "http://{{ $fn }}-oncall:{{ .Values.oncall.port }}/bot/status_change?token=$(BOT_CALLBACK_TOKEN)"
+            - name: BOT_CPU_REQUEST
+              value: {{ $v.botManager.bot.resources.requests.cpu | quote }}
+            - name: BOT_MEM_REQUEST
+              value: {{ $v.botManager.bot.resources.requests.memory | quote }}
+            - name: BOT_CPU_LIMIT
+              value: {{ $v.botManager.bot.resources.limits.cpu | quote }}
+            - name: BOT_MEM_LIMIT
+              value: {{ $v.botManager.bot.resources.limits.memory | quote }}
+            {{- if $v.botManager.authenticated }}
+            # Signed-in bots (VELAI-38). bot-manager refuses to start if any of these is missing.
+            # The read-only key pair goes into each bot's per-Job Secret, never its pod spec.
+            - name: BOT_AUTHENTICATED
+              value: "true"
+            - name: SESSION_S3_ENDPOINT
+              value: {{ include "velai.vexaSessionEndpoint" . | quote }}
+            - name: SESSION_S3_BUCKET
+              value: {{ $v.sessionStore.bucket | quote }}
+            - name: SESSION_S3_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: {{ $v.sessionStore.existingSecret | quote }}, key: roAccessKey } }
+            - name: SESSION_S3_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: {{ $v.sessionStore.existingSecret | quote }}, key: roSecretKey } }
+            - name: SESSION_POINTER_KEY
+              value: {{ include "velai.vexaSessionPointerKey" . | quote }}
+            # Restores the pointer from the store's newest COMPLETE generation after a Redis restart.
+            - name: SESSION_ACCOUNT
+              value: {{ $v.sessionStore.account | quote }}
+            - name: BOT_PROFILE_SIZE_LIMIT
+              value: {{ $v.botManager.profileSizeLimit | quote }}
+            {{- end }}
+            - name: K8S_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          readinessProbe:
+            tcpSocket: { port: {{ $v.port }} }
+            initialDelaySeconds: 5
+          resources: {{- toYaml $v.botManager.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-vexa-bot-manager
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: vexa-bot-manager
+  ports:
+    - port: {{ $v.port }}
+      targetPort: {{ $v.port }}
+      name: http
+---
+# ───────────────────────────── whisperlive (speech-to-text) ─────────────────────
+# CPU only (the whisperlive image loads the model with device="cpu"; there is no GPU build). The image bakes the
+# Whisper model, so it needs no download at start; it is large (~6GB), so the first start on a
+# node is slow. Use nodeSelector / tolerations / affinity to put it on a node with room.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-whisperlive
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: whisperlive
+spec:
+  replicas: {{ $v.whisperLive.replicas }}
+  progressDeadlineSeconds: 900
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: whisperlive
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: whisperlive
+      {{- with $v.whisperLive.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- with ($v.whisperLive.nodeSelector | default .Values.nodeSelector) }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with ($v.whisperLive.tolerations | default .Values.tolerations) }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with ($v.whisperLive.affinity | default .Values.affinity) }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: whisperlive
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.whisperLive.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
+          ports:
+            - containerPort: {{ $v.port }}
+          env:
+            {{- include "velai.internalTokenEnv" . | nindent 12 }}
+            {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
+            # Must name the model baked into the image (any other is downloaded at start).
+            - name: WHISPER_MODEL
+              value: {{ $v.whisperLive.model | quote }}
+            - name: WHISPER_COMPUTE
+              value: {{ $v.whisperLive.compute | quote }}
+            - name: WHISPER_WINDOW_SECONDS
+              value: {{ $v.whisperLive.windowSeconds | quote }}
+            - name: WHISPER_VAD
+              value: {{ $v.whisperLive.vad | quote }}
+            - name: WHISPER_MIN_WINDOW_SECONDS
+              value: {{ $v.whisperLive.minWindowSeconds | quote }}
+            - name: WHISPER_SILENCE_RMS
+              value: {{ $v.whisperLive.silenceRms | quote }}
+            # Synchronous answers (VELAI-40 images): decode slots and a bounded, time-limited wait
+            # queue; overload is a 503 + Retry-After that the bot retries. Older images ignore these.
+            - name: WHISPER_MAX_CONCURRENT
+              value: {{ $v.whisperLive.maxConcurrent | quote }}
+            - name: WHISPER_MAX_PENDING
+              value: {{ $v.whisperLive.maxPending | quote }}
+            - name: WHISPER_QUEUE_TIMEOUT_SECONDS
+              value: {{ $v.whisperLive.queueTimeoutSeconds | quote }}
+            # Only images before VELAI-40 use Redis (they push segments to a stream); from VELAI-40
+            # whisperlive answers in the response and never connects. Kept while the image follows
+            # the on-call version, so a release older than VELAI-40 still transcribes.
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
+            - name: REDIS_URL
+              value: {{ include "velai.redisUrl" . | quote }}
+            # Transcription settings (TRANSCRIBE_*, model provider key) from the on-call agent's
+            # settings saved in the Admin Console — only these keys, never on-call's whole config.
+            {{- with (include "velai.whisperliveConfigEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: {{ $v.port }} }
+            initialDelaySeconds: 120
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: {{ $v.port }} }
+            initialDelaySeconds: 180
+            periodSeconds: 20
+          resources:
+            requests:
+              {{- toYaml $v.whisperLive.resources.requests | nindent 14 }}
+            limits:
+              {{- toYaml $v.whisperLive.resources.limits | nindent 14 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-whisperlive
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: whisperlive
+  ports:
+    - port: {{ $v.port }}
+      targetPort: {{ $v.port }}
+      name: ws
+{{- if $v.whisperLive.prewarm.enabled }}
+---
+# Keeps the large whisperlive image cached on the selected nodes, so a reschedule doesn't wait
+# for a multi-GB pull. Scope it with prewarm.nodeSelector.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fn }}-whisperlive-prewarm
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: whisperlive-prewarm
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: whisperlive-prewarm
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: whisperlive-prewarm
+    spec:
+      terminationGracePeriodSeconds: 1
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      nodeSelector: {{- toYaml (merge (deepCopy ($v.whisperLive.prewarm.nodeSelector | default dict)) (dict "kubernetes.io/os" "linux")) | nindent 8 }}
+      {{- with ($v.whisperLive.tolerations | default .Values.tolerations) }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: hold
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.whisperLive.image) | quote }}
+          imagePullPolicy: IfNotPresent
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
+          command: ["sleep", "infinity"]
+          resources:
+            requests: { cpu: "10m", memory: "16Mi" }
+            limits:   { cpu: "50m", memory: "64Mi" }
+{{- end }}
+---
+# ───────────────────────────── transcription-collector ──────────────────────────
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fn }}-transcription-collector
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: transcription-collector
+spec:
+  replicas: {{ $v.collector.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: transcription-collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: transcription-collector
+    spec:
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- include "velai.obsScheduling" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: collector
+          image: {{ include "velai.vexaImage" (dict "root" $ "image" $v.collector.image) | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
+          ports:
+            - containerPort: {{ $v.port }}
+          env:
+            {{- include "velai.internalTokenEnv" . | nindent 12 }}
+            {{- with (include "velai.redisPasswordEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
+            - name: REDIS_URL
+              value: {{ include "velai.redisUrl" . | quote }}
+          readinessProbe:
+            httpGet: { path: /healthz, port: {{ $v.port }} }
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: {{ $v.port }} }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources: {{- toYaml $v.collector.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $fn }}-transcription-collector
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: transcription-collector
+  ports:
+    - port: {{ $v.port }}
+      targetPort: {{ $v.port }}
+      name: http
+{{- if $v.botManager.prewarm.enabled }}
+---
+# ───────────────────────────── bot image pre-puller ─────────────────────────────
+# One idle container per node holding the bot image in the node cache, so a war-room bot Job skips
+# the cold image pull (~20-60s) and joins the meeting faster.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $fn }}-vexa-bot-prewarm
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-bot-prewarm
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: vexa-bot-prewarm
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: vexa-bot-prewarm
+    spec:
+      terminationGracePeriodSeconds: 1
+      automountServiceAccountToken: false
+      {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      {{- with $v.botManager.prewarm.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      nodeSelector: {{- toYaml (merge (deepCopy ($v.botManager.prewarm.nodeSelector | default dict)) (dict "kubernetes.io/os" "linux")) | nindent 8 }}
+      {{- with ($v.botManager.prewarm.tolerations | default .Values.tolerations) }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: hold
+          image: {{ $botImage | quote }}
+          imagePullPolicy: {{ if $v.botManager.prewarm.refresh.enabled }}Always{{ else }}IfNotPresent{{ end }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 10 }}{{- end }}
+          command: ["sleep", "infinity"]
+          resources:
+            requests: { cpu: "10m", memory: "16Mi" }
+            limits:   { cpu: "50m", memory: "64Mi" }
+{{- if $v.botManager.prewarm.refresh.enabled }}
+---
+# Nightly rollout-restart of the pre-puller so its Always-pull pods re-fetch the bot image onto
+# every node (cache repair after kubelet image GC / new nodes).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fn }}-vexa-bot-prewarm-refresh
+  labels: {{- include "velai.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fn }}-vexa-bot-prewarm-refresh
+  labels: {{- include "velai.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["{{ $fn }}-vexa-bot-prewarm"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fn }}-vexa-bot-prewarm-refresh
+  labels: {{- include "velai.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $fn }}-vexa-bot-prewarm-refresh
+roleRef:
+  kind: Role
+  name: {{ $fn }}-vexa-bot-prewarm-refresh
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $fn }}-vexa-bot-prewarm-refresh
+  labels:
+    {{- include "velai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vexa-bot-prewarm-refresh
+spec:
+  schedule: {{ $v.botManager.prewarm.refresh.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 300
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/instance: {{ .Release.Name }}
+            app.kubernetes.io/component: vexa-bot-prewarm-refresh
+        spec:
+          # Token mounted on purpose: this job patches the pre-puller DaemonSet (and nothing else).
+          serviceAccountName: {{ $fn }}-vexa-bot-prewarm-refresh
+          restartPolicy: Never
+          {{- include "velai.imagePullSecrets" . | nindent 10 }}
+          securityContext:
+            # registry.k8s.io/kubectl is distroless; run as its `nonroot` uid.
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+          containers:
+            - name: refresh
+              image: {{ $v.botManager.prewarm.refresh.image | quote }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" false) | trim) }}{{- . | nindent 14 }}{{- end }}
+              command: ["kubectl", "rollout", "restart", "daemonset/{{ $fn }}-vexa-bot-prewarm", "-n", "{{ .Release.Namespace }}"]
+              resources:
+                requests: { cpu: "10m", memory: "32Mi" }
+                limits:   { cpu: "100m", memory: "128Mi" }
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,204 @@
+{{- /*
+Values the Admin Console saves in its reserved "_config" settings scope (Admin Configuration):
+  * Incident Flow — the OpenSearch the agents write incident-step events to
+    (OPENSEARCH_URL / _USER / _EVENTS_INDEX / _PASSWORD), read key by key by the orchestrator,
+    on-call, RCA and conversation agents (velai.eventsOpenSearchEnvFrom), and
+  * Durable state database — the PostgreSQL DSN (DATABASE_URL) the console, orchestrator and
+    on-call share; when saved it replaces the in-chart PostgreSQL (velai.consoleDatabaseEnv).
+
+"_config" also holds other console settings (USER_ROLES, ...), so it is never copied whole into a
+Kubernetes Secret. Each ExternalSecret below lands ONLY its own keys:
+  <fullname>-events-opensearch(-secret)  the four OPENSEARCH_* keys      (every release)
+  <fullname>-console-db                  DATABASE_URL only              (only the release that
+                                                                         runs the console,
+                                                                         orchestrator or on-call;
+                                                                         never agent instance
+                                                                         namespaces)
+Where the backend stores "_config" as ONE entry (aws Secrets Manager JSON, Vault KV), ESO reads the
+entry in its own memory and an output template writes only the wanted keys, and only those that
+have been saved, so an unsaved key never syncs an empty value. Needs ESO >= 0.9.
+Until the console has saved them, the agents' step events are a no-op and Incident Flow is empty.
+The agents read the values at start: restart them (console Save & Apply) after saving.
+Each backend names the entries differently (see the console's secret_backends.py):
+  aws    SSM /<prefix>/_config/OPENSEARCH_*  +  Secrets Manager JSON <prefix>/_config
+  vault  KV <prefix>/_config (fields)
+  gcp, oci  secrets <prefix>-_config-<KEY>
+  azure  secrets <prefix>--config-<KEY with dashes>  (Key Vault allows only [0-9a-zA-Z-]; the
+         ExternalSecret rewrites the dashes back to underscores)
+*/ -}}
+{{- if and .Values.externalSecrets.enabled .Values.secretBackend }}
+{{- $fn := include "velai.fullname" . -}}
+{{- $es := .Values.externalSecrets -}}
+{{- $b := .Values.secretBackend -}}
+{{- $base := printf "%s/_config" ($es.prefix | trimAll "/") -}}
+{{- $dbOn := include "velai.consoleDbOn" . -}}
+{{- if eq $b "aws" }}
+apiVersion: {{ include "velai.esApiVersion" $ }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ $es.paramsStore }}
+  target:
+    name: {{ $fn }}-events-opensearch
+    creationPolicy: Owner
+  dataFrom:
+    - find:
+        path: "/{{ $base }}/"
+        name:
+          # matched against the full name (/<prefix>/_config/OPENSEARCH_URL), so unanchored
+          regexp: "OPENSEARCH_"
+      rewrite:
+        - regexp:
+            source: "/{{ $base }}/(.*)"
+            target: "$1"
+---
+# OPENSEARCH_PASSWORD only, out of the Secrets Manager JSON secret <prefix>/_config.
+apiVersion: {{ include "velai.esApiVersion" $ }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch-secret
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ $es.secretsStore }}
+  target:
+    name: {{ $fn }}-events-opensearch-secret
+    creationPolicy: Owner
+    {{- include "velai.esKeysTemplate" (list "OPENSEARCH_PASSWORD") | nindent 4 }}
+  dataFrom:
+    - extract:
+        key: {{ $base | quote }}
+{{- if $dbOn }}
+---
+# DATABASE_URL only, out of the Secrets Manager JSON secret <prefix>/_config.
+apiVersion: {{ include "velai.esApiVersion" $ }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-console-db
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ $es.secretsStore }}
+  target:
+    name: {{ $fn }}-console-db
+    creationPolicy: Owner
+    {{- include "velai.esKeysTemplate" (list "DATABASE_URL") | nindent 4 }}
+  dataFrom:
+    - extract:
+        key: {{ $base | quote }}
+{{- end }}
+{{- else if eq $b "vault" }}
+# The four OPENSEARCH_* fields only, out of the Vault KV entry <prefix>/_config.
+apiVersion: {{ include "velai.esApiVersion" $ }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: velai-vault
+  target:
+    name: {{ $fn }}-events-opensearch
+    creationPolicy: Owner
+    {{- include "velai.esKeysTemplate" (list "OPENSEARCH_URL" "OPENSEARCH_USER" "OPENSEARCH_EVENTS_INDEX" "OPENSEARCH_PASSWORD") | nindent 4 }}
+  dataFrom:
+    - extract:
+        key: {{ $base | quote }}
+{{- if $dbOn }}
+---
+# DATABASE_URL only, out of the Vault KV entry <prefix>/_config.
+apiVersion: {{ include "velai.esApiVersion" $ }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-console-db
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: velai-vault
+  target:
+    name: {{ $fn }}-console-db
+    creationPolicy: Owner
+    {{- include "velai.esKeysTemplate" (list "DATABASE_URL") | nindent 4 }}
+  dataFrom:
+    - extract:
+        key: {{ $base | quote }}
+{{- end }}
+{{- else if or (eq $b "gcp") (eq $b "oci") (eq $b "azure") }}
+{{- $store := dict "gcp" "velai-gcp" "oci" "velai-oci" "azure" "velai-azure" -}}
+{{- $az := eq $b "azure" -}}
+{{- $flat := ternary (printf "%s--config-" ($es.prefix | trimAll "/" | replace "/" "-" | replace "_" "-")) (printf "%s-_config-" ($es.prefix | trimAll "/" | replace "/" "-")) $az }}
+# Only the secrets named {{ $flat }}OPENSEARCH*; the prefix is stripped (and on Azure the dashes
+# turned back into underscores).
+apiVersion: {{ include "velai.esApiVersion" $ }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-events-opensearch
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ index $store $b }}
+  target:
+    name: {{ $fn }}-events-opensearch
+    creationPolicy: Owner
+  dataFrom:
+    - find:
+        name:
+          regexp: "^{{ $flat }}{{ ternary "OPENSEARCH-" "OPENSEARCH_" $az }}"
+      rewrite:
+        - regexp:
+            source: "{{ $flat }}(.*)"
+            target: "$1"
+        {{- if $az }}
+        # Key Vault dashes back to the underscores the workloads read (OPENSEARCH-URL -> OPENSEARCH_URL).
+        - regexp:
+            source: "-"
+            target: "_"
+        {{- end }}
+{{- if $dbOn }}
+---
+# Only the secret named {{ $flat }}{{ ternary "DATABASE-URL" "DATABASE_URL" $az }}.
+apiVersion: {{ include "velai.esApiVersion" $ }}
+kind: ExternalSecret
+metadata:
+  name: {{ $fn }}-console-db
+  labels: {{- include "velai.labels" . | nindent 4 }}
+spec:
+  refreshInterval: {{ $es.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ index $store $b }}
+  target:
+    name: {{ $fn }}-console-db
+    creationPolicy: Owner
+  dataFrom:
+    - find:
+        name:
+          regexp: "^{{ $flat }}{{ ternary "DATABASE-URL" "DATABASE_URL" $az }}$"
+      rewrite:
+        - regexp:
+            source: "{{ $flat }}(.*)"
+            target: "$1"
+        {{- if $az }}
+        # Key Vault dashes back to the underscores the workloads read (OPENSEARCH-URL -> OPENSEARCH_URL).
+        - regexp:
+            source: "-"
+            target: "_"
+        {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -6,7 +6,9 @@ metadata:
   name: {{ $fn }}-conversation
   labels: {{- include "velai.labels" . | nindent 4 }}
 spec:
+  {{- if and (not (include "velai.hpaOn" (dict "root" $ "agent" "conversation"))) (not (kindIs "invalid" .Values.conversation.replicas)) }}
   replicas: {{ .Values.conversation.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/instance: {{ .Release.Name }}
@@ -20,6 +22,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       {{- include "velai.imagePullSecrets" . | nindent 6 }}
+      {{- with (include "velai.topologySpread" (dict "root" $ "agent" "conversation") | trim) }}{{- . | nindent 6 }}{{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -30,12 +33,16 @@ spec:
         - name: conversation
           image: {{ include "velai.image" (dict "registry" .Values.image.registry "image" .Values.conversation.image) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with (include "velai.agentSecurityContext" (dict "root" $ "readOnly" (include "velai.readOnlyRoot" (dict "root" $))) | trim) }}{{- . | nindent 10 }}{{- end }}
           ports:
             - containerPort: {{ .Values.conversation.port }}
           env:
+            {{- with (include "velai.eventsNamedEnv" $ | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.licenseEnv" . | nindent 12 }}
             {{- include "velai.versionEnv" .Values.conversation.image | nindent 12 }}
             {{- include "velai.internalTokenEnv" . | nindent 12 }}
+            {{- with (include "velai.otelEnv" (dict "root" . "service" "conversation") | trim) }}{{- . | nindent 12 }}{{- end }}
+            {{- with (include "velai.proxyEnv" (dict "root" $) | trim) }}{{- . | nindent 12 }}{{- end }}
             {{- include "velai.mcpTokenEnv" . | nindent 12 }}
             {{- include "velai.protectEnv" (dict "p" .Values.conversation.protected) | nindent 12 }}
             {{- if .Values.oncall.enabled }}
@@ -52,8 +59,9 @@ spec:
             httpGet: { path: /healthz, port: {{ .Values.conversation.port }} }
             initialDelaySeconds: 10
           resources: {{- toYaml .Values.conversation.resources | nindent 12 }}
-          {{- include "velai.protectMount" (dict "p" .Values.conversation.protected "root" .) | nindent 10 }}
-      {{- include "velai.protectVolume" (dict "p" .Values.conversation.protected "root" .) | nindent 6 }}
+          {{- with (include "velai.agentLifecycle" (dict "root" $ "port" .Values.conversation.port) | trim) }}{{- . | nindent 10 }}{{- end }}
+          {{- include "velai.protectMount" (dict "p" .Values.conversation.protected "root" . "tmp" (include "velai.readOnlyRoot" (dict "root" $))) | nindent 10 }}
+      {{- include "velai.protectVolume" (dict "p" .Values.conversation.protected "root" . "tmp" (include "velai.readOnlyRoot" (dict "root" $))) | nindent 6 }}
       {{- with .Values.tolerations }}
       tolerations: {{- toYaml . | nindent 8 }}
       {{- end }}
