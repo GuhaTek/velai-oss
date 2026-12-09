@@ -210,14 +210,15 @@ spec:
 # ── Bucket. Idempotent. Uses the aws CLI the bot image already ships, so no extra image. ──
 # A plain Job, not a Helm hook: a post-install/upgrade hook that waits out a slow first start (PVC,
 # image pull) past Helm's hook timeout marks the whole release FAILED, though only signed-in bots need
-# the bucket. Jobs are immutable, so the name carries a hash of the rendered spec: any change (bot
-# image, bucket, endpoint, Secret) creates a new Job and Helm deletes the old one; an unchanged spec
-# leaves the finished Job alone.
+# the bucket. Jobs are immutable, so the name carries a hash of the rendered spec and of the volume's
+# storageClass and size: a spec change (bot image, bucket, endpoint, Secret) or a new volume from a
+# values change creates a new Job and Helm deletes the old one; otherwise the finished Job is left
+# alone. A volume replaced outside Helm needs the Job deleted by hand (README, "Signed-in bot").
 {{- $initSpec := include "velai.vexaSessionInitJobSpec" (dict "root" $ "image" $botImage "endpoint" $endpoint "secret" $secret "bucket" $ss.bucket) }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ printf "%s-vexa-session-store-init" $fn | trunc 54 | trimSuffix "-" }}-{{ $initSpec | sha256sum | trunc 8 }}
+  name: {{ printf "%s-vexa-session-store-init" $fn | trunc 54 | trimSuffix "-" }}-{{ printf "%s|%v|%v" $initSpec $ss.storageClass $ss.size | sha256sum | trunc 8 }}
   labels:
     {{- include "velai.labels" . | nindent 4 }}
     app.kubernetes.io/component: vexa-session-store-init

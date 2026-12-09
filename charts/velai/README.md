@@ -262,6 +262,32 @@ pointer to the current session; the next bot start restores it from the newest c
 `networkPolicy.egress.restrict=true` the refresher reaches Google through the egress proxy; that path is not
 yet tested.
 
+**Replacing the store's volume.** The store's PVC holds the only copy of the Google session. A new volume
+(a `storageClass` change, a resize the class cannot do in place, a deleted PVC) starts empty: no bucket and no
+session, and signed-in bots fail until you sign in again.
+
+A plain Job (not a Helm hook) creates the bucket. Its name hashes its spec and `vexa.sessionStore.storageClass`
+and `size`, so a new volume from a change to those values gets the bucket on the next upgrade. A bound PVC's
+`storageClass` cannot change, so replace the PVC first:
+
+```sh
+kubectl -n <ns> scale deployment/<release>-vexa-session-store --replicas=0
+kubectl -n <ns> delete pvc <release>-vexa-session-store
+helm upgrade <release> ...     # Helm creates the PVC, the store and the bucket Job
+```
+
+If you replace the volume with the same values (delete the PVC by hand, wipe the disk), the Job name does not
+change and the Job does not run again. Delete it before the upgrade, or the provision Job fails after the
+sign-in (its key cannot create buckets):
+
+```sh
+kubectl -n <ns> delete job -l app.kubernetes.io/component=vexa-session-store-init
+helm upgrade <release> ...     # same values; Helm creates the Job again
+```
+
+Then run the provision Job again (step 3). A snapshot restore of the volume keeps the bucket and the session;
+it needs neither step.
+
 ## 7. Observability (traces, metrics, container logs)
 
 On by default (`observability.enabled: true`). The chart runs an in-cluster stack in the release
