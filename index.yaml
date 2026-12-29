@@ -3,6 +3,34 @@ entries:
   velai:
   - apiVersion: v2
     appVersion: "1.0"
+    created: "2026-12-29T15:00:59.153214045Z"
+    dependencies:
+    - condition: eso.enabled
+      name: external-secrets
+      repository: https://charts.external-secrets.io
+      version: 0.9.20
+    description: VelAI SRE CoPilot — Admin Console + Orchestrator + On-call agent,
+      plus the licensed Conversation, RCA and Remediation agents, built-in MCP servers
+      and an in-cluster observability stack (traces, metrics, container logs), for
+      Kubernetes.
+    digest: f16d0b48848ab5a920f7369532baf17d591b720ea0400b7fa4143ff72576c516
+    home: https://github.com/GuhaTek/velai-oss
+    keywords:
+    - sre
+    - incident-response
+    - rca
+    - on-call
+    maintainers:
+    - name: GuhaTek
+    name: velai
+    sources:
+    - https://github.com/GuhaTek/velai-oss
+    type: application
+    urls:
+    - https://github.com/GuhaTek/velai-oss/releases/download/velai-0.5.1/velai-0.5.1.tgz
+    version: 0.5.1
+  - apiVersion: v2
+    appVersion: "1.0"
     created: "2026-12-09T05:26:12.495128929Z"
     dependencies:
     - condition: eso.enabled
@@ -346,4 +374,4 @@ entries:
     urls:
     - https://github.com/GuhaTek/velai-oss/releases/download/velai-0.2.0/velai-0.2.0.tgz
     version: 0.2.0
-generated: "2026-12-09T05:26:12.495205115Z"
+generated: "2026-12-29T15:00:59.153305933Z"
