@@ -247,10 +247,12 @@ images from VELAI-38 or later.
 2. Install with `vexa.sessionStore.enabled=true`, `vexa.sessionStore.existingSecret=<secret-name>` and
    `vexa.botManager.authenticated=true`. Use an encrypted `vexa.sessionStore.storageClass`: the volume holds
    a live Google session.
-3. Sign in once. The provision CronJob is suspended; start it by hand and sign in through a port-forward:
+3. Sign in once. The provision CronJob is suspended; start it by hand and sign in through a port-forward.
+   Object names start with `velai`, whatever the release name; if you set `fullnameOverride`, use that
+   value instead, here and in the commands below:
 
    ```sh
-   kubectl -n <ns> create job --from=cronjob/<release>-vexa-session-provision vexa-session-provision-$(date +%s)
+   kubectl -n <ns> create job --from=cronjob/velai-vexa-session-provision vexa-session-provision-$(date +%s)
    kubectl -n <ns> port-forward pod/<that Job's pod> 9222:9222
    # In local Chrome: chrome://inspect → Configure → localhost:9222 → inspect the page → sign in.
    ```
@@ -261,6 +263,35 @@ pointer to the current session; the next bot start restores it from the newest c
 (bot-manager reads the store with the read-only key). With
 `networkPolicy.egress.restrict=true` the refresher reaches Google through the egress proxy; that path is not
 yet tested.
+
+**Replacing the store's volume.** The store's PVC holds the only copy of the Google session. A new volume
+(a `storageClass` change, a resize the class cannot do in place, a deleted PVC) starts empty: no bucket and no
+session, and signed-in bots fail until you sign in again.
+
+A plain Job (not a Helm hook) creates the bucket. Its name hashes its spec and `vexa.sessionStore.storageClass`
+and `size`, so a new volume from a change to those values gets the bucket on the next upgrade. A bound PVC's
+`storageClass` cannot change, so replace the PVC first. Delete the Job too: if you already ran `helm upgrade`
+and it failed on the PVC, Helm still created the new Job, which ran against the old store and does not run
+again:
+
+```sh
+kubectl -n <ns> scale deployment/velai-vexa-session-store --replicas=0
+kubectl -n <ns> delete pvc velai-vexa-session-store
+kubectl -n <ns> delete job -l app.kubernetes.io/component=vexa-session-store-init
+helm upgrade <release> ...     # Helm creates the PVC, the store and the bucket Job
+```
+
+If you replace the volume with the same values (delete the PVC by hand, wipe the disk), the Job name does not
+change and the Job does not run again. Delete it before the upgrade, or the provision Job fails after the
+sign-in (its key cannot create buckets):
+
+```sh
+kubectl -n <ns> delete job -l app.kubernetes.io/component=vexa-session-store-init
+helm upgrade <release> ...     # same values; Helm creates the Job again
+```
+
+Then run the provision Job again (step 3). A snapshot restore of the volume keeps the bucket and the session;
+it needs neither step.
 
 ## 7. Observability (traces, metrics, container logs)
 

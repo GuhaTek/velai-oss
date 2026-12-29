@@ -226,6 +226,8 @@ vexa:
     bucket: "vexa-sessions"
     account: "notetaker"      # path segment only — never the e-mail address
     pointerKey: ""            # empty = vexa:session:<account>:current
+    # storageClass and size name the bucket-init Job: a change runs it again on the new volume.
+    # A new volume has no session; see README, "Signed-in bot" (Replacing the store's volume).
     storageClass: ""          # MUST be an encrypted class; empty = the cluster default
     size: "1Gi"
     # SeaweedFS volume files: keep volumeSizeLimitMB × maxVolumes under `size`.
