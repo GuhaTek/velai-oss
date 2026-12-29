@@ -3,6 +3,9 @@
 {{- $targets := list }}
 {{- if .Values.orchestrator.enabled }}{{- $targets = append $targets (dict "key" "orchestrator" "label" "Orchestrator" "url" (printf "http://%s-orchestrator:%v/healthz" $fn .Values.orchestrator.port)) }}{{- end }}
 {{- if .Values.oncall.enabled }}{{- $targets = append $targets (dict "key" "oncall" "label" "On-Call" "url" (printf "http://%s-oncall:%v/healthz" $fn .Values.oncall.port)) }}{{- end }}
+{{- if (.Values.conversation | default dict).enabled }}{{- $targets = append $targets (dict "key" "conversation" "label" "Conversation" "url" (printf "http://%s-conversation:%v/healthz" $fn .Values.conversation.port)) }}{{- end }}
+{{- if (.Values.rca | default dict).enabled }}{{- $targets = append $targets (dict "key" "rca" "label" "RCA" "url" (printf "http://%s-rca-agent:%v/healthz" $fn .Values.rca.port)) }}{{- end }}
+{{- if (.Values.remediation | default dict).enabled }}{{- $targets = append $targets (dict "key" "remediation" "label" "Remediation" "url" (printf "http://%s-remediation:%v/healthz" $fn .Values.remediation.port)) }}{{- end }}
 {{- $mcpTargets := list }}
 {{- range $name := (include "velai.mcpEnabled" .) | splitList "," | compact }}{{- $mcpTargets = append $mcpTargets (dict "key" $name "url" (printf "http://%s-mcp-%s:%v/health" $fn $name $.Values.mcp.port)) }}{{- end }}
 apiVersion: apps/v1
